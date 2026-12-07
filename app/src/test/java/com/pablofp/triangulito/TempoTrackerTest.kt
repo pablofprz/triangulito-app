@@ -181,6 +181,38 @@ class TempoTrackerTest {
         assertTrue("se quedo con una estimacion hecha con la duracion vieja", t.bpm == null)
     }
 
+    /**
+     * The opposite failure to `onsets en las corcheas`, and the one that pins the octave rule
+     * from below. A slow song with a strong eighth-note pulse has both periods inside the
+     * allowed range, so nothing but the rule's tolerance stops the subdivision from winning.
+     * Without this test the tolerance was unconstrained on one side and could be set to
+     * anything.
+     */
+    @Test
+    fun `un tempo lento con corcheas fuertes no se duplica`() {
+        val beat = 37                                  // about 70 BPM
+        val eighth = beat / 2                          // about 140, also in range
+        val r = Rig()
+        val rnd = Random(23)
+        repeat(r.blocks(14f)) { i ->
+            val onBeat = i % beat == 0
+            val onEighth = i % eighth == 0
+            r.push(
+                when {
+                    onBeat -> 1f
+                    onEighth -> 0.5f                   // clearly weaker than the beat
+                    else -> 0.02f * rnd.nextFloat()
+                }
+            )
+        }
+        val bpm = r.t.bpm!!
+        assertTrue(
+            "dijo $bpm: se fue a la corchea (${bpmOf(eighth)}) en vez del pulso " +
+                "(${bpmOf(beat)})",
+            abs(bpm - bpmOf(beat)) < 5f
+        )
+    }
+
     @Test
     fun `no dice nada hasta tener señal suficiente`() {
         val r = Rig()

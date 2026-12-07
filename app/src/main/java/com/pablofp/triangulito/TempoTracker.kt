@@ -68,6 +68,16 @@ class TempoTracker(
 
         private const val PREFERENCE_WIDTH = 0.7f
         private const val PREFERRED_BPM = 120f
+
+        /**
+         * How close to the best score an integer division has to come to win.
+         *
+         * Not guessed: swept against the suite. Above 0.88 the rule stops rescuing the real
+         * tempo (150 came out as 75); below 0.70 it starts taking subdivisions instead (a
+         * 70 BPM song with strong eighths came out as 143). This is the middle of the range
+         * that passes, so there is room on both sides.
+         */
+        private const val OCTAVE_TOLERANCE = 0.79f
     }
 
     /**
@@ -134,10 +144,25 @@ class TempoTracker(
         val m = minOf(written, windowBlocks)
         if (m < 8) return null
 
-        // Oldest first, so lags mean what they look like.
+        // Oldest first, so lags mean what they look like, and smoothed across three frames on
+        // the way in.
+        //
+        // The smoothing is not cosmetic. Lags are whole frames, but a beat period almost never
+        // is: at 150 beats a minute and an 11.6 ms frame it is 34.45 frames, and no integer
+        // comes close. Onsets are sharp - a hi-hat is gone in four milliseconds - so a
+        // half-frame misalignment wipes the correlation out, and the tracker ends up preferring
+        // whichever multiple of the period happens to land near a whole number. That is why it
+        // reported exactly half the tempo at 150 and not at 120: two beats there are 68.9
+        // frames, which almost is an integer. Widening each onset a little makes the
+        // correlation tolerant of the fraction of a frame that integer lags cannot express.
         val x = FloatArray(m)
         val first = written - m
-        for (i in 0 until m) x[i] = buf[(first + i) % bufferBlocks]
+        for (i in 0 until m) {
+            val c = buf[(first + i) % bufferBlocks]
+            val p = if (i > 0) buf[(first + i - 1) % bufferBlocks] else c
+            val n = if (i < m - 1) buf[(first + i + 1) % bufferBlocks] else c
+            x[i] = 0.25f * p + 0.5f * c + 0.25f * n
+        }
 
         var mean = 0f
         for (v in x) mean += v
@@ -150,7 +175,7 @@ class TempoTracker(
         if (lagMax <= lagMin) return null
 
         val scores = FloatArray(lagMax - lagMin + 1)
-        var best = -1
+        var best: Int = -1
         var bestScore = 0f
 
         for (lag in lagMin..lagMax) {
@@ -174,6 +199,25 @@ class TempoTracker(
         }
 
         if (best < 0) return null
+
+        // Harmonic summing stops the tracker picking HALF the period (a subdivision read as
+        // the beat). It does nothing against picking a MULTIPLE, because every harmonic of 2P
+        // is also a harmonic of P and scores just as well - and music gives it reasons to: a
+        // snare on two and four makes the pattern genuinely repeat every two beats, so the
+        // strongest periodicity really is half the tempo a person taps. Among candidates that
+        // are all but tied, then, take the shortest period. That is the beat; the longer ones
+        // are the bar.
+        // Only integer divisions are considered. An earlier version took the shortest period
+        // of any lag that came close, and picked 102 for a 128 signal - a lag with no musical
+        // relation to the beat that merely scored well. Half and a third of the winner are the
+        // two mistakes that actually happen.
+        var chosen = best
+        for (divisor in intArrayOf(3, 2)) {
+            val lag = best / divisor
+            if (lag < lagMin) continue
+            if (scores[lag - lagMin] >= bestScore * OCTAVE_TOLERANCE) { chosen = lag; break }
+        }
+        best = chosen
 
         // The correlation is normalised, so the peak height IS the confidence: near 1 for a
         // real pulse train, near 0.1 for noise.

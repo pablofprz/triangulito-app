@@ -40,7 +40,7 @@ class Ear(
     var peakDb: Float = -120f
         private set
 
-    /** The measured duration of one block of audio, for whoever wants to check it. */
+    /** The analysis frame step actually in use, for whoever wants to check it. */
     @Volatile
     var blockMs: Float = 0f
         private set
@@ -109,53 +109,52 @@ class Ear(
 
     private fun loop() {
         val rec = openRecorder() ?: run { running = false; return }
+        val rate = rec.sampleRate.let { if (it > 0) it else SAMPLE_RATE }
+        val spectral = Spectral(rate)
+        detector.frameMs = spectral.frameMs
+        blockMs = spectral.frameMs
         rec.startRecording()
 
         val buf = ShortArray(BLOCK)
-        var lp = 0f                      // one-pole lowpass state: the kick, not the voice
         var lastReportMs = 0L
+        var lastWideDb = -120f
 
         while (running) {
             val n = rec.read(buf, 0, BLOCK)
             if (n <= 0) continue
 
-            // Measured, not assumed. The read does not have to return what was asked for, and
-            // on this phone it returns about a quarter of it - which made every period the
-            // tempo tracker was searching for four times wrong, and put the real beat outside
-            // the range it looked at. Derive the block duration from the samples that actually
-            // arrived.
-            blockMs = n.toFloat() / SAMPLE_RATE * 1000f
-            detector.blockMs = blockMs
-
+            // The whole-spectrum level, only for the number on screen.
             var sum = 0f
-            var bassSum = 0f
+            for (i in 0 until n) { val v = buf[i] / 32768f; sum += v * v }
+            lastWideDb = 20f * log10(sqrt(sum / n) + 1e-9f)
+
+            // Frames come out every hop samples, at a rate this code controls - not whenever
+            // read() happens to return. Assuming otherwise is what made every tempo wrong.
             for (i in 0 until n) {
-                val s = buf[i] / 32768f
-                sum += s * s
-                lp += 0.05f * (s - lp)
-                bassSum += lp * lp
-            }
-            val bass = bassSum / n
-            val bassDb = Detector.toDb(bass)
-            val wideDb = 20f * log10(sqrt(sum / n) + 1e-9f)
+                if (!spectral.pushSample(buf[i])) continue
 
-            val now = System.currentTimeMillis()
-            if (bassDb > peakDb) peakDb = bassDb
+                val bass = spectral.takeBass()
+                val flux = spectral.computeFlux()
+                val now = System.currentTimeMillis()
 
-            if (!muted) {
-                for (event in detector.push(bass, now)) when (event) {
-                    Detector.Event.Beat -> onBeat()
-                    Detector.Event.MusicStarted -> onMusic(true)
-                    Detector.Event.MusicStopped -> onMusic(false)
-                    is Detector.Event.Tempo -> onTempo(event.bpm)
+                val bassDb = Detector.toDb(bass)
+                if (bassDb > peakDb) peakDb = bassDb
+
+                if (!muted) {
+                    for (event in detector.push(bass, flux, now)) when (event) {
+                        Detector.Event.Beat -> onBeat()
+                        Detector.Event.MusicStarted -> onMusic(true)
+                        Detector.Event.MusicStopped -> onMusic(false)
+                        is Detector.Event.Tempo -> onTempo(event.bpm)
+                    }
                 }
-            }
 
-            // Ten times a second is plenty for a number a person reads, and it leaves the BLE
-            // queue free for beats, the only thing here that is time-critical.
-            if (now - lastReportMs >= 100) {
-                lastReportMs = now
-                onLevel(bassDb, wideDb)
+                // Ten times a second is plenty for a number a person reads, and it leaves the
+                // BLE queue free for beats, the only thing here that is time-critical.
+                if (now - lastReportMs >= 100) {
+                    lastReportMs = now
+                    onLevel(bassDb, lastWideDb)
+                }
             }
         }
 
