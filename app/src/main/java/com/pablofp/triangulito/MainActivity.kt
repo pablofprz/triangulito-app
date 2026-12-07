@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Robot.init(this)
+        DanceService.seed(this)
         enableEdgeToEdge()
         setContent {
             TriangulitoTheme {

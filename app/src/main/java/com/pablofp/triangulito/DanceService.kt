@@ -154,6 +154,25 @@ class DanceService : Service() {
 
         private var ear: Ear? = null
 
+        /**
+         * Put the saved settings on screen before the service has ever run.
+         *
+         * The panel reads [Listening], and [Listening] used to be filled in only by
+         * onCreate - so opening the app and looking at the sliders showed the defaults, not
+         * what had been saved, until something started the service. That reads exactly like
+         * a setting that does not stick.
+         */
+        fun seed(ctx: Context) {
+            Listening.update {
+                it.copy(
+                    thresholdDb = loadThreshold(ctx, internal = it.internal),
+                    robotDb = loadRobotDb(ctx),
+                    sensitivity = loadSensitivity(ctx),
+                    autoTempo = loadAutoTempo(ctx),
+                )
+            }
+        }
+
         fun send(ctx: Context, action: String) {
             val i = Intent(ctx, DanceService::class.java).setAction(action)
             ctx.startForegroundService(i)
