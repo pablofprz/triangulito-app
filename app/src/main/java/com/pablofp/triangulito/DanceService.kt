@@ -1,0 +1,225 @@
+package com.pablofp.triangulito
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** What the ear is hearing, for the screen to show. */
+object Listening {
+    data class S(
+        val on: Boolean = false,
+        val bassDb: Float = -120f,
+        val wideDb: Float = -120f,
+        val peakDb: Float = -120f,
+        val music: Boolean = false,
+        val beats: Int = 0,
+        val thresholdDb: Float = -55f,
+        val error: String? = null,
+    )
+
+    private val _state = MutableStateFlow(S())
+    val state: StateFlow<S> = _state.asStateFlow()
+
+    internal fun update(f: (S) -> S) { _state.value = f(_state.value) }
+}
+
+/**
+ * The reason this app exists.
+ *
+ * A browser tab cannot keep a microphone open once it stops being the thing on screen:
+ * Android throttles its timers to about one tick a minute and will freeze the page outright.
+ * No amount of work inside the page fixes that - it is policy, not a bug. A foreground
+ * service with a visible notification is the one construct Android grants that permission to,
+ * which is why the listening and the Bluetooth link both live here and not in the Activity.
+ *
+ * Consequence worth keeping in mind: the screen can be closed and the robot keeps dancing,
+ * because the screen was never the thing doing the work. It only looks at this.
+ */
+class DanceService : Service() {
+
+    companion object {
+        private const val CHANNEL = "dance"
+        private const val NOTIF_ID = 1
+
+        const val ACTION_LINK = "link"        // just stay alive holding the BLE connection
+        const val ACTION_LISTEN = "listen"    // ...and open the microphone
+        const val ACTION_QUIET = "quiet"      // ...and close it again
+        const val ACTION_SHUTDOWN = "shutdown"
+
+        private const val PREFS = "triangulito"
+        private const val KEY_THRESHOLD = "thresholdDb"
+
+        fun loadThreshold(ctx: Context): Float =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getFloat(KEY_THRESHOLD, -55f)
+
+        /** Saved on the phone, so calibration survives closing the app. */
+        fun saveThreshold(ctx: Context, v: Float) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putFloat(KEY_THRESHOLD, v).apply()
+            Listening.update { it.copy(thresholdDb = v) }
+            ear?.thresholdDb = v
+        }
+
+        private var ear: Ear? = null
+
+        fun send(ctx: Context, action: String) {
+            val i = Intent(ctx, DanceService::class.java).setAction(action)
+            ctx.startForegroundService(i)
+        }
+
+        fun shutdown(ctx: Context) {
+            ctx.stopService(Intent(ctx, DanceService::class.java))
+        }
+    }
+
+    private var lastTelemetryMs = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val mgr = getSystemService(NotificationManager::class.java)
+        mgr.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Baile", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Mantiene el micrófono y la conexión con el robot"
+                setShowBadge(false)
+            }
+        )
+        Listening.update { it.copy(thresholdDb = loadThreshold(this@DanceService)) }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_SHUTDOWN -> { stopListening(); stopSelf(); return START_NOT_STICKY }
+            ACTION_LISTEN -> { promote(withMic = true); startListening() }
+            ACTION_QUIET -> { stopListening(); promote(withMic = false) }
+            else -> promote(withMic = Listening.state.value.on)
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        stopListening()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ foreground
+
+    /**
+     * The microphone type is only added once listening actually starts. Android 14 and up
+     * refuses a microphone foreground service unless the app is visible at the moment it is
+     * promoted - which it is, because a tap on the button is what gets us here.
+     */
+    private fun promote(withMic: Boolean) {
+        var type = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+        if (withMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        ServiceCompat.startForeground(this, NOTIF_ID, notification(), type)
+    }
+
+    private fun notification(): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val quit = PendingIntent.getService(
+            this, 1, Intent(this, DanceService::class.java).setAction(ACTION_SHUTDOWN),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val l = Listening.state.value
+        val text = when {
+            l.error != null -> l.error
+            l.on && l.music -> "escuchando música"
+            l.on -> "escuchando, sin música"
+            Robot.state.value.playing -> "bailando a ${Robot.state.value.bpm.toInt()} BPM"
+            Robot.state.value.connected -> "conectado"
+            else -> "sin conectar"
+        }
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setContentTitle("Triangulito")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(open)
+            .addAction(android.R.drawable.ic_media_pause, "Cortar", quit)
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+    }
+
+    private fun refreshNotification() {
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification())
+    }
+
+    // ------------------------------------------------------------------ the ear
+
+    private fun startListening() {
+        if (ear != null) return
+
+        // Park the robot before opening the microphone. Turning the ear on is not the same as
+        // hearing something, and an earlier version started the dance the instant you pressed
+        // listen, in dead silence, because it announced itself too early.
+        Robot.send("stop")
+
+        val e = Ear(
+            onBeat = {
+                Robot.send("beat")
+                Listening.update { it.copy(beats = it.beats + 1) }
+            },
+            onMusic = { on ->
+                // The device that can actually hear is the one that decides. The robot is told
+                // explicitly when the music stops rather than being left to time out.
+                Robot.send(if (on) "listen" else "stop")
+                Listening.update { it.copy(music = on) }
+                refreshNotification()
+            },
+            onLevel = { bass, wide ->
+                Listening.update {
+                    it.copy(bassDb = bass, wideDb = wide, peakDb = maxOf(it.peakDb, bass))
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastTelemetryMs > 500) {
+                    lastTelemetryMs = now
+                    // Echoed over USB by the firmware. Without it the phone side is a black
+                    // box, readable only through someone describing a bar on a screen.
+                    val l = Listening.state.value
+                    Robot.send(
+                        "mic bass=%.1f wide=%.1f thr=%.0f music=%d beats=%d"
+                            .format(bass, wide, l.thresholdDb, if (l.music) 1 else 0, l.beats)
+                    )
+                }
+            },
+        )
+        e.thresholdDb = loadThreshold(this)
+        ear = e
+        e.start()
+
+        Listening.update { it.copy(on = true, peakDb = -120f, beats = 0, error = e.failure) }
+        refreshNotification()
+    }
+
+    private fun stopListening() {
+        ear?.let {
+            it.stop()
+            ear = null
+            Robot.send("stop")
+        }
+        Listening.update { it.copy(on = false, music = false) }
+    }
+}
