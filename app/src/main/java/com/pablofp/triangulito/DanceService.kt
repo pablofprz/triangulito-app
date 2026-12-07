@@ -112,10 +112,6 @@ class DanceService : Service() {
     private var lastTelemetryMs = 0L
     private var lastSyncMs = 0L
 
-    // The phone works out the tempo, not the robot. The robot used to derive it from the gap
-    // between the last two beats, which cannot be stable: one missed beat halved it. See
-    // Tempo and TempoTest.
-    private val tempo = Tempo()
 
     /**
      * Keep telling the robot what it should be doing, instead of telling it once.
@@ -238,11 +234,12 @@ class DanceService : Service() {
             onBeat = {
                 Robot.send("beat")
                 Listening.update { it.copy(beats = it.beats + 1) }
-                // A beat corrects the robot's phase; the tempo is decided here, where there
-                // is enough history to ignore a beat that was missed or counted twice.
-                tempo.onBeat(System.currentTimeMillis())?.let {
-                    Robot.send("bpm ${it.toInt()}")
-                }
+            },
+            onTempo = { bpm ->
+                // The phone works out the tempo and tells the robot. The robot used to derive
+                // it from the gap between the last two beats, which cannot be stable: one
+                // missed beat halved it. See TempoTracker.
+                Robot.send("bpm ${bpm.toInt()}")
             },
             onMusic = { on ->
                 // The device that can actually hear is the one that decides. The robot is told
@@ -282,7 +279,6 @@ class DanceService : Service() {
             },
         )
         e.thresholdDb = loadThreshold(this)
-        tempo.reset()
         ear = e
         e.start()
 

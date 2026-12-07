@@ -133,6 +133,57 @@ class DetectorTest {
         assertEquals(0, r.count(Detector.Event.Beat))
     }
 
+    private fun Rig.feedEnergy(energy: Float, blocks: Int) {
+        repeat(blocks) {
+            events += det.push(energy, now)
+            now += blockMs
+        }
+    }
+
+    /**
+     * Real music, which is the case that was failing: a bass line that never lets go, with a
+     * kick on top of it. "Con tarareo va bien pero con música más o menos" is this exactly -
+     * humming leaves near silence between pulses, so a peak stands out against the average of
+     * the last second, while under a sustained bass the average is already high and the kick
+     * barely clears it. Beats get missed, and a tempo cannot be built out of gaps that are
+     * sometimes one beat and sometimes three.
+     */
+    private fun Rig.feedMusicWithKick(baseDb: Float, kickGain: Float, kicks: Int, gapMs: Long) {
+        val base = energyFor(baseDb)
+        val blocksPerBeat = (gapMs / blockMs).toInt()
+        repeat(kicks) {
+            // A kick is an attack and a decay, not one loud block.
+            for (i in 0 until blocksPerBeat) {
+                val envelope = 1f + (kickGain - 1f) * kotlin.math.exp(-i / 3f)
+                feedEnergy(base * envelope, 1)
+            }
+        }
+    }
+
+    @Test
+    fun `caza el bombo debajo de un bajo sostenido`() {
+        val r = Rig()
+        // 500 ms between kicks is 120 BPM; the kick is 2.2x the energy of the bass under it,
+        // which is about 3.4 dB - a realistic amount, not a dramatic one.
+        r.feedMusicWithKick(baseDb = -35f, kickGain = 2.2f, kicks = 12, gapMs = 500L)
+
+        val beats = r.count(Detector.Event.Beat)
+        assertTrue(
+            "con bajo sostenido solo cazo $beats golpes de 12: el tempo no se puede armar",
+            beats >= 8
+        )
+    }
+
+    @Test
+    fun `no inventa golpes sobre un bajo parejo sin bombo`() {
+        val r = Rig()
+        r.feed(music, 160)        // dead steady: loud, but nothing happens in it
+        assertTrue(
+            "invento ${r.count(Detector.Event.Beat)} golpes donde no hay ninguno",
+            r.count(Detector.Event.Beat) <= 1
+        )
+    }
+
     @Test
     fun `el umbral manda y es absoluto`() {
         val r = Rig()

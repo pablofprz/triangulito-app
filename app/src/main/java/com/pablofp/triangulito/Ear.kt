@@ -20,6 +20,7 @@ import kotlin.math.sqrt
  */
 class Ear(
     private val onBeat: () -> Unit,
+    private val onTempo: (Float) -> Unit,
     private val onMusic: (Boolean) -> Unit,
     private val onLevel: (bassDb: Float, wideDb: Float) -> Unit,
 ) {
@@ -133,6 +134,7 @@ class Ear(
                     Detector.Event.Beat -> onBeat()
                     Detector.Event.MusicStarted -> onMusic(true)
                     Detector.Event.MusicStopped -> onMusic(false)
+                    is Detector.Event.Tempo -> onTempo(event.bpm)
                 }
             }
 

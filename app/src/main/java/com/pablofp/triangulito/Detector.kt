@@ -32,11 +32,16 @@ class Detector(
         const val HIST_BLOCKS = 44
 
         /**
-         * A block whose bass stands this far over the last second counts as a beat. Lowered
-         * from 1.30: missing beats is now much cheaper than it was, because Tempo folds and
-         * medians them instead of believing the last gap it saw.
+         * How much the bass has to RISE within one block, as a fraction of the level it has
+         * been sitting at, to count as a beat.
+         *
+         * The level used to be compared against its own average over the last second, and that
+         * is what made real music hard while humming was easy. Humming leaves near silence
+         * between pulses, so a pulse towers over the average. Music has a bass line that never
+         * lets go: the average is already high and a kick barely clears it. A kick is an
+         * ATTACK, though - a rise - and a sustained bass note is not, however loud it is.
          */
-        const val BEAT_FACTOR = 1.22f
+        const val RISE_FACTOR = 0.6f
 
         /** 230 BPM ceiling; also keeps one kick from registering twice. */
         const val BEAT_GAP_MS = 260L
@@ -76,7 +81,19 @@ class Detector(
         data object MusicStarted : Event
         data object MusicStopped : Event
         data object Beat : Event
+        data class Tempo(val bpm: Float) : Event
     }
+
+    /**
+     * The tempo is found by the periodicity of the whole onset signal, not from the gaps
+     * between the beats emitted above. The two are deliberately separate: beats are thresholded
+     * and conservative, because each one yanks the robot's phase, while the tracker is happiest
+     * with the raw continuous rise signal, thresholded by nobody. See TempoTracker.
+     */
+    private val tracker = TempoTracker()
+
+    val tempoBpm: Float? get() = tracker.bpm
+    val tempoConfidence: Float get() = tracker.confidence
 
     var musicOn: Boolean = false
         private set
@@ -97,6 +114,8 @@ class Detector(
     private var histAt = 0
 
     private var loudRun = 0
+    private var previousEnergy = 0f
+    private var armed = true
     private var lastMusicMs = 0L
     private var lastBeatMs = 0L
 
@@ -106,6 +125,9 @@ class Detector(
         histN = 0
         histAt = 0
         loudRun = 0
+        previousEnergy = 0f
+        armed = true
+        tracker.reset()
         lastMusicMs = 0L
         lastBeatMs = 0L
         lastDb = -120f
@@ -141,26 +163,45 @@ class Detector(
             }
         }
 
+        // The rise, half-wave rectified: how much louder this block is than the last one. Falls
+        // are not onsets.
+        val rise = maxOf(0f, energy - previousEnergy)
+        previousEnergy = energy
+
         if (musicOn) {
-            var avg = 0f
+            // The tracker gets the rise signal raw. Autocorrelation wants the continuous
+            // function, not a decision about it - thresholding first throws away exactly the
+            // weak-but-regular evidence it is best at using.
+            tracker.push(rise)?.let { events += Event.Tempo(it) }
+
+            var level = 0f
             if (histN > 0) {
-                for (k in 0 until histN) avg += hist[k]
-                avg /= histN
+                for (k in 0 until histN) level += hist[k]
+                level /= histN
             }
-            // The running average only counts while there is music. Feeding it silence is how
-            // an earlier version poisoned its own reference and then triggered on anything.
-            if (histN >= HIST_BLOCKS / 2 && avg > 0f &&
-                energy > avg * BEAT_FACTOR && nowMs - lastBeatMs > BEAT_GAP_MS
-            ) {
-                lastBeatMs = nowMs
-                events += Event.Beat
+
+            // The warm-up matters for more than averaging: without it, the single block where
+            // silence becomes music is a huge rise against nothing, and gets reported as a
+            // beat that the music never played.
+            if (histN >= HIST_BLOCKS / 2 && level > 0f) {
+                val relative = rise / level
+                if (relative > RISE_FACTOR && armed && nowMs - lastBeatMs > BEAT_GAP_MS) {
+                    lastBeatMs = nowMs
+                    armed = false
+                    events += Event.Beat
+                }
+                // Re-arm only once the rise has clearly fallen away, so one long attack is
+                // one beat rather than a burst of them.
+                if (relative < RISE_FACTOR * 0.5f) armed = true
             }
+
             hist[histAt] = energy
             histAt = (histAt + 1) % HIST_BLOCKS
             if (histN < HIST_BLOCKS) histN++
         } else if (nowMs - lastMusicMs > HIST_CLEAR_MS) {
             histN = 0
             histAt = 0
+            tracker.reset()
         }
 
         return events
