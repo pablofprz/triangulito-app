@@ -63,6 +63,13 @@ class Ear(
     }
 
     @Volatile var thresholdDb: Float = -55f
+
+    /**
+     * Keep measuring but stop acting. Used while the robot's own noise is being measured: it
+     * has to be dancing for that, and beats sent during the measurement would be beats
+     * triggered by the thing we are trying to measure.
+     */
+    @Volatile var muted: Boolean = false
     @Volatile var peakDb: Float = -120f
         private set
 
@@ -152,6 +159,11 @@ class Ear(
 
             val now = System.currentTimeMillis()
             if (bassDb > peakDb) peakDb = bassDb
+
+            if (muted) {
+                if (now - lastReportMs >= 100) { lastReportMs = now; onLevel(bassDb, wideDb) }
+                continue
+            }
 
             val thr = thresholdDb
             val gate = if (musicOn) thr - HYSTERESIS_DB else thr

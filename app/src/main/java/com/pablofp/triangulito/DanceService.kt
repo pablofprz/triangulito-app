@@ -33,6 +33,9 @@ object Listening {
         val error: String? = null,
         /** Oldest first, in dBFS. Drawn as the bars behind the threshold line. */
         val levels: List<Float> = emptyList(),
+        /** Peak the robot reaches by itself, measured in a silent room. Null until measured. */
+        val robotDb: Float? = null,
+        val calibrating: Boolean = false,
     )
 
     private val _state = MutableStateFlow(S())
@@ -62,14 +65,24 @@ class DanceService : Service() {
         const val ACTION_LINK = "link"        // just stay alive holding the BLE connection
         const val ACTION_LISTEN = "listen"    // ...and open the microphone
         const val ACTION_QUIET = "quiet"      // ...and close it again
+        const val ACTION_CALIBRATE = "calibrate"
         const val ACTION_SHUTDOWN = "shutdown"
 
         private const val PREFS = "triangulito"
         private const val KEY_THRESHOLD = "thresholdDb"
+        private const val KEY_ROBOT = "robotDb"
+
+        /** How far above the robot's own noise the threshold is parked. */
+        private const val ROBOT_MARGIN_DB = 4f
 
         fun loadThreshold(ctx: Context): Float =
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getFloat(KEY_THRESHOLD, -55f)
+
+        fun loadRobotDb(ctx: Context): Float? =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getFloat(KEY_ROBOT, Float.NaN)
+                .takeUnless { it.isNaN() }
 
         /** Saved on the phone, so calibration survives closing the app. */
         fun saveThreshold(ctx: Context, v: Float) {
@@ -104,7 +117,12 @@ class DanceService : Service() {
                 setShowBadge(false)
             }
         )
-        Listening.update { it.copy(thresholdDb = loadThreshold(this@DanceService)) }
+        Listening.update {
+            it.copy(
+                thresholdDb = loadThreshold(this@DanceService),
+                robotDb = loadRobotDb(this@DanceService),
+            )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -112,6 +130,7 @@ class DanceService : Service() {
             ACTION_SHUTDOWN -> { stopListening(); stopSelf(); return START_NOT_STICKY }
             ACTION_LISTEN -> { promote(withMic = true); startListening() }
             ACTION_QUIET -> { stopListening(); promote(withMic = false) }
+            ACTION_CALIBRATE -> { promote(withMic = true); startListening(); calibrate() }
             else -> promote(withMic = Listening.state.value.on)
         }
         return START_STICKY
@@ -225,6 +244,45 @@ class DanceService : Service() {
 
         Listening.update { it.copy(on = true, peakDb = -120f, beats = 0, error = e.failure) }
         refreshNotification()
+    }
+
+    /**
+     * Measure how loud the robot is to this phone, from wherever the phone is lying, and park
+     * the threshold just above that.
+     *
+     * This is the fix for the robot hearing itself and never stopping. The microphone rides
+     * far enough from the servos that the bass band is mostly free of them - but "far enough"
+     * depends on where the phone is, and when it sits next to the robot the servos get into
+     * the band after all. Rather than guess a number, make the robot dance in silence and
+     * measure it: after this, its own noise is below the gate by construction, whatever the
+     * distance happens to be. The literature calls the problem ego noise.
+     */
+    private fun calibrate() {
+        val e = ear ?: return
+        if (Listening.state.value.calibrating) return
+        Thread({
+            Listening.update { it.copy(calibrating = true) }
+            e.muted = true                 // measure, but do not act on what is measured
+            Robot.send("play")
+            Thread.sleep(1200)             // let it get up to speed before sampling
+
+            var peak = -200f
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 4000) {
+                peak = maxOf(peak, Listening.state.value.bassDb)
+                Thread.sleep(40)
+            }
+
+            Robot.send("stop")
+            e.muted = false
+
+            val thr = (peak + ROBOT_MARGIN_DB).coerceIn(-90f, -5f)
+            saveThreshold(this, thr)
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putFloat(KEY_ROBOT, peak).apply()
+            Listening.update { it.copy(calibrating = false, robotDb = peak, peakDb = -120f) }
+            refreshNotification()
+        }, "calibrate").start()
     }
 
     private fun stopListening() {

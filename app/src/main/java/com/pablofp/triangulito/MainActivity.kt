@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -51,6 +52,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pablofp.triangulito.theme.TriangulitoTheme
 
 private val SERVO_NAMES = listOf("brazo izq", "brazo der", "piernas")
+
+// Fixed colours, not taken from the theme. The meter has to stay readable whatever palette
+// the phone decides to hand the app, and a bar the same colour as its background is a bar
+// that is not there.
+private val METER_BG = Color(0xFF12151B)
+private val BAR_QUIET = Color(0xFF51607A)
+private val BAR_LOUD = Color(0xFF4ADE80)
+private val THRESHOLD_LINE = Color(0xFFF87171)
+private val ROBOT_LINE = Color(0xFFFBBF24)
+
+// The scale of the meter, in dBFS. It used to stop at -20, which meant loud music ran off the
+// top: every bar reached full height and the bars stopped looking like bars at all. Zero is
+// the real ceiling of the microphone, so nothing can clip off the top of this.
+private const val METER_TOP_DB = 0f
+private const val METER_BOTTOM_DB = -80f
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -192,12 +208,13 @@ private fun Panel() {
             LevelMeter(
                 levels = ear.levels,
                 thresholdDb = ear.thresholdDb,
+                robotDb = ear.robotDb,
                 onThreshold = { DanceService.saveThreshold(ctx, it) },
             )
             Text(
-                "Arrastrá la línea hasta justo encima del ruido de fondo. Las barras que la " +
-                    "pasan cuentan como música; las que no, son silencio. Queda guardada en " +
-                    "el teléfono.",
+                "Arrastrá la línea roja hasta justo encima del ruido de fondo. Las barras que " +
+                    "la pasan son música (verdes); las que no, silencio. Queda guardada en el " +
+                    "teléfono.",
                 style = MaterialTheme.typography.bodySmall
             )
             // The numbers stay. A picture shows what is happening; a number is what you can
@@ -208,6 +225,32 @@ private fun Panel() {
                 ),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
+            )
+
+            Button(
+                enabled = robot.connected && !ear.calibrating,
+                onClick = {
+                    withPermissions(listening = true) {
+                        DanceService.send(ctx, DanceService.ACTION_CALIBRATE)
+                    }
+                }
+            ) {
+                Text(
+                    if (ear.calibrating) "Midiendo… silencio por favor"
+                    else "Medir el ruido del robot"
+                )
+            }
+            Text(
+                if (ear.robotDb != null)
+                    "El robot solo llega a %.0f dB desde donde está el teléfono (línea " +
+                        "amarilla). El umbral quedó arriba de eso, así que no puede " +
+                        "dispararse con su propio ruido."
+                            .format(ear.robotDb)
+                else
+                    "Si el robot se oye a sí mismo y no para, apretá ese botón: lo hace " +
+                        "bailar en silencio, mide cuánto ruido hace desde donde está el " +
+                        "teléfono y deja el umbral justo por encima.",
+                style = MaterialTheme.typography.bodySmall
             )
         }
 
@@ -316,25 +359,22 @@ private fun AngleField(
 private fun LevelMeter(
     levels: List<Float>,
     thresholdDb: Float,
+    robotDb: Float?,
     onThreshold: (Float) -> Unit,
 ) {
-    val topDb = -20f
-    val bottomDb = -90f
-    val span = topDb - bottomDb
-
-    val loud = MaterialTheme.colorScheme.primary
-    val quiet = MaterialTheme.colorScheme.outlineVariant
-    val line = MaterialTheme.colorScheme.error
-    val back = MaterialTheme.colorScheme.surfaceVariant
+    val span = METER_TOP_DB - METER_BOTTOM_DB
 
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(170.dp)
+            .height(180.dp)
             .pointerInput(Unit) {
                 fun report(y: Float) {
                     val h = size.height.toFloat()
-                    if (h > 0f) onThreshold((topDb - (y / h) * span).coerceIn(bottomDb, topDb))
+                    if (h > 0f) onThreshold(
+                        (METER_TOP_DB - (y / h) * span)
+                            .coerceIn(METER_BOTTOM_DB, METER_TOP_DB)
+                    )
                 }
                 detectVerticalDragGestures(
                     onDragStart = { report(it.y) },
@@ -344,24 +384,35 @@ private fun LevelMeter(
     ) {
         val h = size.height
         val w = size.width
-        fun yOf(db: Float) = ((topDb - db.coerceIn(bottomDb, topDb)) / span) * h
+        fun yOf(db: Float) =
+            ((METER_TOP_DB - db.coerceIn(METER_BOTTOM_DB, METER_TOP_DB)) / span) * h
 
-        drawRect(back)
+        drawRect(METER_BG)
 
         // Always divided into the full history, so the bars march leftwards as they fill
         // instead of stretching to fit and making a quiet room look like a loud one.
         val barWidth = w / Listening.HISTORY
         levels.forEachIndexed { i, db ->
             val y = yOf(db)
+            // A floor of two pixels: a very quiet block still gets a visible tick, so an
+            // empty-looking meter always means "no readings", never "readings of nothing".
+            val barHeight = maxOf(h - y, 2f)
             drawRect(
-                color = if (db > thresholdDb) loud else quiet,
-                topLeft = Offset(i * barWidth, y),
-                size = Size(barWidth * 0.75f, h - y),
+                color = if (db > thresholdDb) BAR_LOUD else BAR_QUIET,
+                topLeft = Offset(i * barWidth, h - barHeight),
+                size = Size(maxOf(barWidth - 1f, 1f), barHeight),
             )
         }
 
+        // The robot's own noise, if it has been measured. Everything under this line is the
+        // robot hearing itself, and the threshold belongs above it.
+        robotDb?.let {
+            val ry = yOf(it)
+            drawLine(ROBOT_LINE, Offset(0f, ry), Offset(w, ry), strokeWidth = 3f)
+        }
+
         val ty = yOf(thresholdDb)
-        drawLine(line, Offset(0f, ty), Offset(w, ty), strokeWidth = 5f)
+        drawLine(THRESHOLD_LINE, Offset(0f, ty), Offset(w, ty), strokeWidth = 6f)
     }
 }
 
