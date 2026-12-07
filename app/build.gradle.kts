@@ -48,6 +48,9 @@ dependencies {
   implementation(composeBom)
   androidTestImplementation(composeBom)
 
+  // Reading the BPM lookup's answers. Hand-rolling JSON for two fields is where bugs live.
+  implementation(libs.kotlinx.serialization.json)
+
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.lifecycle.runtime.ktx)

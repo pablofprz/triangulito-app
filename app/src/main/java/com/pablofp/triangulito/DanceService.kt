@@ -18,6 +18,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/**
+ * Where the dance's tempo comes from. Three answers, and the user picks.
+ *
+ * [MIC] and [DATABASE] are both "automatic" but they are not variations of one thing: one
+ * measures the sound in the room, the other asks a database what somebody else measured.
+ * They fail in completely different ways - the microphone can mishear, the database can
+ * simply not have the song - so they are separate choices rather than a fallback chain where
+ * you cannot tell which one answered.
+ */
+enum class TempoMode {
+    /** Listen, measure the tempo, send it. Works with anything that makes a sound. */
+    MIC,
+
+    /** Read what is playing from the media session and look its tempo up by name. */
+    DATABASE,
+
+    /** The slider decides and nothing overrides it. */
+    MANUAL,
+}
+
 /** What the ear is hearing, for the screen to show. */
 object Listening {
 
@@ -45,10 +65,19 @@ object Listening {
         val calibrating: Boolean = false,
         /** True while listening to the phone's own playback instead of the microphone. */
         val internal: Boolean = false,
+        /** Which input actually opened, and which processing effects were turned off. */
+        val sourceName: String = "-",
+        val effectsOff: String = "",
         /** 0 strict, 1 permissive. See [Detector.sensitivity]. */
         val sensitivity: Float = Detector.SENSITIVITY_DEFAULT,
-        /** False means the tempo is whatever the slider says; the ear stops sending one. */
-        val autoTempo: Boolean = true,
+        val tempoMode: TempoMode = TempoMode.MIC,
+        /** Whether notification access has been granted; [TempoMode.DATABASE] needs it. */
+        val notifAccess: Boolean = false,
+        /** What the media session says is playing, for the screen. */
+        val track: String? = null,
+        /** The tempo found for it, and a line saying why there is none when there is none. */
+        val trackBpm: Float? = null,
+        val trackNote: String? = null,
         /** Seconds left of a recording in progress, 0 when none is running. */
         val recordingLeft: Int = 0,
         /** The last recording written, ready to be shared. */
@@ -85,6 +114,7 @@ class DanceService : Service() {
         const val ACTION_QUIET = "quiet"      // ...and close it again
         const val ACTION_CALIBRATE = "calibrate"
         const val ACTION_RECORD = "record"
+        const val ACTION_FOLLOW = "follow"      // ...or follow the media session + database
         const val ACTION_SHUTDOWN = "shutdown"
 
         /** The screen-capture consent, handed over from the Activity that collected it. */
@@ -92,6 +122,7 @@ class DanceService : Service() {
         const val EXTRA_PROJECTION_DATA = "projectionData"
 
         /** Mirrors Mode in the firmware: manual 0, dance 1, listen 2. */
+        private const val MODE_DANCE = 1
         private const val MODE_LISTEN = 2
 
         private const val PREFS = "triangulito"
@@ -108,7 +139,7 @@ class DanceService : Service() {
         private const val KEY_THRESHOLD_INTERNAL = "thresholdInternalDb"
         private const val KEY_ROBOT = "robotDb"
         private const val KEY_SENSITIVITY = "sensitivity"
-        private const val KEY_AUTO_TEMPO = "autoTempo"
+        private const val KEY_TEMPO_MODE = "tempoMode"
 
         /** How far above the robot's own noise the threshold is parked. */
         private const val ROBOT_MARGIN_DB = 4f
@@ -124,9 +155,13 @@ class DanceService : Service() {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getFloat(KEY_SENSITIVITY, Detector.SENSITIVITY_DEFAULT)
 
-        fun loadAutoTempo(ctx: Context): Boolean =
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_AUTO_TEMPO, true)
+        fun loadTempoMode(ctx: Context): TempoMode =
+            runCatching {
+                TempoMode.valueOf(
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .getString(KEY_TEMPO_MODE, null) ?: TempoMode.MIC.name
+                )
+            }.getOrDefault(TempoMode.MIC)
 
         /** Saved on the phone, like the threshold, so a setting survives closing the app. */
         fun saveSensitivity(ctx: Context, v: Float) {
@@ -137,10 +172,10 @@ class DanceService : Service() {
             ear?.sensitivity = c
         }
 
-        fun saveAutoTempo(ctx: Context, on: Boolean) {
+        fun saveTempoMode(ctx: Context, mode: TempoMode) {
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putBoolean(KEY_AUTO_TEMPO, on).apply()
-            Listening.update { it.copy(autoTempo = on) }
+                .edit().putString(KEY_TEMPO_MODE, mode.name).apply()
+            Listening.update { it.copy(tempoMode = mode, trackNote = null) }
         }
 
         fun loadRobotDb(ctx: Context): Float? =
@@ -173,7 +208,8 @@ class DanceService : Service() {
                     thresholdDb = loadThreshold(ctx, internal = it.internal),
                     robotDb = loadRobotDb(ctx),
                     sensitivity = loadSensitivity(ctx),
-                    autoTempo = loadAutoTempo(ctx),
+                    tempoMode = loadTempoMode(ctx),
+                    notifAccess = NowPlaying.enabled(ctx),
                 )
             }
         }
@@ -191,6 +227,10 @@ class DanceService : Service() {
     private var lastTelemetryMs = 0L
     private var lastSyncMs = 0L
     private var projection: MediaProjection? = null
+    private var follower: Thread? = null
+
+    @Volatile
+    private var following = false
 
 
     /**
@@ -230,18 +270,24 @@ class DanceService : Service() {
                 thresholdDb = loadThreshold(this@DanceService, internal = false),
                 robotDb = loadRobotDb(this@DanceService),
                 sensitivity = loadSensitivity(this@DanceService),
-                autoTempo = loadAutoTempo(this@DanceService),
+                tempoMode = loadTempoMode(this@DanceService),
+                notifAccess = NowPlaying.enabled(this@DanceService),
             )
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_SHUTDOWN -> { stopListening(); stopSelf(); return START_NOT_STICKY }
-            ACTION_LISTEN -> { stopListening(); promote(withMic = true); startListening(null) }
-            ACTION_TAP -> startTap(intent)
-            ACTION_QUIET -> { stopListening(); promote(withMic = false) }
+            ACTION_SHUTDOWN -> {
+                stopFollowing(); stopListening(); stopSelf(); return START_NOT_STICKY
+            }
+            ACTION_LISTEN -> {
+                stopFollowing(); stopListening(); promote(withMic = true); startListening(null)
+            }
+            ACTION_TAP -> { stopFollowing(); startTap(intent) }
+            ACTION_QUIET -> { stopFollowing(); stopListening(); promote(withMic = false) }
             ACTION_RECORD -> recordSample()
+            ACTION_FOLLOW -> { stopListening(); promote(withMic = false); startFollowing() }
             ACTION_CALIBRATE -> {
                 promote(withMic = true)
                 if (ear == null) startListening(null)
@@ -253,6 +299,7 @@ class DanceService : Service() {
     }
 
     override fun onDestroy() {
+        stopFollowing()
         stopListening()
         super.onDestroy()
     }
@@ -374,7 +421,9 @@ class DanceService : Service() {
                 // In manual mode the slider owns this number and the ear keeps quiet. It still
                 // measures and still reports on screen - seeing what it would have said is
                 // how you tell whether it is worth trusting - it just does not send it.
-                if (Listening.state.value.autoTempo) Robot.send("bpm ${bpm.toInt()}")
+                if (Listening.state.value.tempoMode == TempoMode.MIC) {
+                    Robot.send("bpm ${bpm.toInt()}")
+                }
             },
             onMusic = { on ->
                 // The device that can actually hear is the one that decides. The robot is told
@@ -402,6 +451,13 @@ class DanceService : Service() {
                 val now = System.currentTimeMillis()
                 // The failure text can appear long after the source opened: playback capture
                 // of an app that forbids it opens perfectly and then delivers zeros.
+                val src = ear?.sourceName ?: "-"
+                val fx = ear?.effectsOff ?: ""
+                if (src != Listening.state.value.sourceName ||
+                    fx != Listening.state.value.effectsOff
+                ) {
+                    Listening.update { st -> st.copy(sourceName = src, effectsOff = fx) }
+                }
                 val left = ear?.recordingLeft ?: 0
                 if (left != Listening.state.value.recordingLeft && left > 0) {
                     Listening.update { st -> st.copy(recordingLeft = left) }
@@ -426,12 +482,13 @@ class DanceService : Service() {
                     // the wire where it can be seen.
                     Robot.send(
                         ("mic bass=%.1f gate=%.0f music=%d beats=%d bpm=%s conf=%.2f " +
-                            "blk=%.1f sens=%.2f src=%s tempo=%s").format(
+                            "blk=%.1f sens=%.2f src=%s tempo=%s in=%s fxoff=%s").format(
                             bass, gate, if (l.music) 1 else 0, l.beats,
                             l.estimateBpm?.toInt()?.toString() ?: "-", l.confidence,
                             ear?.blockMs ?: 0f, l.sensitivity,
                             if (l.internal) "int" else "mic",
-                            if (l.autoTempo) "auto" else "man",
+                            l.tempoMode.name.lowercase().take(3),
+                            l.sourceName, l.effectsOff.ifBlank { "-" },
                         )
                     )
                 }
@@ -451,6 +508,140 @@ class DanceService : Service() {
             )
         }
         refreshNotification()
+    }
+
+    // ------------------------------------------------------------------ the database mode
+
+    /**
+     * Follow the media session and the tempo database, with the microphone switched off.
+     *
+     * Nothing is heard in this mode, and that is the point: what is playing and whether it is
+     * playing come from the media session, which is exact, and the tempo comes from a lookup
+     * by name. The microphone cannot be fooled by the room because it is not involved, and
+     * the robot's own racket is irrelevant for the same reason.
+     *
+     * It uses MODE_DANCE on the robot rather than MODE_LISTEN, because there are no beats to
+     * send here - only a tempo. MODE_LISTEN would time out waiting for beats that are never
+     * coming, which would read as the dance stopping for no reason.
+     */
+    private fun startFollowing() {
+        if (following) return
+        following = true
+        Listening.update {
+            it.copy(
+                on = false, music = false, error = null,
+                notifAccess = NowPlaying.enabled(this),
+                track = null, trackBpm = null, trackNote = null,
+            )
+        }
+        follower = Thread({ followLoop() }, "follow").apply { start() }
+        refreshNotification()
+    }
+
+    private fun stopFollowing() {
+        if (!following) return
+        following = false
+        follower?.join(500)
+        follower = null
+        Robot.send("stop")
+        Listening.update { it.copy(music = false, track = null) }
+    }
+
+    private fun followLoop() {
+        var lastLabel: String? = null
+        var bpm: Float? = null
+
+        while (following) {
+            val granted = NowPlaying.enabled(this)
+            val track = if (granted) NowPlaying.current(this) else null
+
+            if (!granted) {
+                set(
+                    error = "falta el acceso a notificaciones: sin eso no puedo ver qué suena",
+                    track = null, note = null, granted = false, playing = false,
+                )
+            } else if (track == null) {
+                set(
+                    error = null, track = null,
+                    note = "no veo ningún reproductor con un tema cargado",
+                    granted = true, playing = false,
+                )
+                bpm = null
+                lastLabel = null
+            } else {
+                if (track.label != lastLabel) {
+                    lastLabel = track.label
+                    bpm = null
+                    set(
+                        error = null, track = track.label, note = "buscando el tempo…",
+                        granted = true, playing = track.playing,
+                    )
+                    // Blocking, on this thread, which is why this thread exists.
+                    when (val r = BpmLookup.lookup(track.artist, track.title)) {
+                        is BpmLookup.Result.Ok -> {
+                            bpm = r.found.bpm
+                            set(
+                                error = null, track = track.label,
+                                note = null, granted = true, playing = track.playing,
+                                foundBpm = r.found.bpm,
+                            )
+                            Robot.send("bpm ${r.found.bpm.toInt()}")
+                        }
+                        is BpmLookup.Result.NoTempo -> set(
+                            error = null, track = track.label,
+                            note = "«${r.title}» está en la base pero sin tempo cargado",
+                            granted = true, playing = track.playing,
+                        )
+                        BpmLookup.Result.NotFound -> set(
+                            error = null, track = track.label,
+                            note = "no encontré este tema en la base por el nombre",
+                            granted = true, playing = track.playing,
+                        )
+                        is BpmLookup.Result.Failed -> set(
+                            error = null, track = track.label,
+                            note = "no pude consultar la base (${r.why})",
+                            granted = true, playing = track.playing,
+                        )
+                    }
+                } else {
+                    Listening.update { it.copy(music = track.playing) }
+                }
+
+                // Only dance when there is a tempo AND the track is actually playing.
+                val robot = Robot.state.value
+                if (robot.connected) {
+                    val shouldDance = track.playing && bpm != null
+                    val dancing = robot.playing && robot.mode == MODE_DANCE
+                    if (shouldDance && !dancing) {
+                        Robot.send("bpm ${bpm!!.toInt()}")
+                        Robot.send("play")
+                    } else if (!shouldDance && robot.playing) {
+                        Robot.send("stop")
+                    }
+                }
+            }
+
+            refreshNotification()
+            Thread.sleep(1500)
+        }
+    }
+
+    /** One place to write the follower's state, so no field is ever left stale. */
+    private fun set(
+        error: String?,
+        track: String?,
+        note: String?,
+        granted: Boolean,
+        playing: Boolean,
+        foundBpm: Float? = null,
+    ) {
+        Listening.update {
+            it.copy(
+                error = error, track = track, trackNote = note,
+                notifAccess = granted, music = playing,
+                trackBpm = foundBpm ?: if (note != null) null else it.trackBpm,
+            )
+        }
     }
 
     /**

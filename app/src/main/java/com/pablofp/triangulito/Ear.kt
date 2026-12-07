@@ -6,6 +6,9 @@ import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.os.Build
 import kotlin.math.log10
@@ -85,6 +88,24 @@ class Ear(
     @Volatile
     var muted: Boolean = false
 
+    /**
+     * Which input actually opened, in Spanish, for the screen.
+     *
+     * On screen because of a concrete failure: music from the phone's own loudspeaker,
+     * picked up by the same phone's microphone, came through as nothing. The likeliest
+     * reason is the echo canceller - a phone is built to remove its own output from its own
+     * input, which is exactly right for a call and exactly wrong here - and that depends on
+     * which source opened. Guessing which one it was is not debugging.
+     */
+    @Volatile
+    var sourceName: String = "-"
+        private set
+
+    /** Which of the three processing effects were found attached, and turned off. */
+    @Volatile
+    var effectsOff: String = ""
+        private set
+
     /** The sample rate the source actually gave, once the loop has started. */
     @Volatile
     var sampleRate: Int = 0
@@ -131,6 +152,11 @@ class Ear(
     @Volatile
     private var running = false
 
+    // Held so they are not finalised: a finalised effect reverts to enabled.
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+    private var agc: AutomaticGainControl? = null
+
     fun start() {
         if (running) return
         running = true
@@ -154,10 +180,10 @@ class Ear(
     private fun openMicrophone(minBuf: Int): AudioRecord? {
         // UNPROCESSED applies no gain control and no noise suppression. Not every phone offers
         // it, so VOICE_RECOGNITION is the fallback: the next least processed standard source.
-        for (source in intArrayOf(
-            MediaRecorder.AudioSource.UNPROCESSED,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
+        for ((source, name) in listOf(
+            MediaRecorder.AudioSource.UNPROCESSED to "sin procesar",
+            MediaRecorder.AudioSource.VOICE_RECOGNITION to "voz",
+            MediaRecorder.AudioSource.MIC to "común",
         )) {
             val rec = runCatching {
                 AudioRecord(
@@ -165,11 +191,64 @@ class Ear(
                     AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, BLOCK * 4)
                 )
             }.getOrNull()
-            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) return rec
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                sourceName = name
+                disableProcessing(rec.audioSessionId)
+                return rec
+            }
             rec?.release()
         }
         failure = "no se pudo abrir el micrófono"
         return null
+    }
+
+    /**
+     * Turn off the echo canceller, the noise suppressor and the gain control on this
+     * recording session.
+     *
+     * Asking for the UNPROCESSED source is supposed to make this unnecessary, and on many
+     * phones it does. But the effects are attached per session and a device is free to bring
+     * them along anyway - and the acoustic echo canceller is the one that matters here, since
+     * its entire job is to remove the phone's own loudspeaker from the phone's own
+     * microphone. That is correct behaviour for a phone call and the exact opposite of what
+     * this needs: here the phone's loudspeaker IS the music.
+     *
+     * The three objects have to be kept alive, not garbage collected, or the effect comes
+     * back on when they are finalised.
+     */
+    private fun disableProcessing(sessionId: Int) {
+        val off = mutableListOf<String>()
+        runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = AcousticEchoCanceler.create(sessionId)?.also {
+                    if (it.enabled) off += "eco"
+                    it.enabled = false
+                }
+            }
+        }
+        runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+                ns = NoiseSuppressor.create(sessionId)?.also {
+                    if (it.enabled) off += "ruido"
+                    it.enabled = false
+                }
+            }
+        }
+        runCatching {
+            if (AutomaticGainControl.isAvailable()) {
+                agc = AutomaticGainControl.create(sessionId)?.also {
+                    if (it.enabled) off += "ganancia"
+                    it.enabled = false
+                }
+            }
+        }
+        effectsOff = off.joinToString("+")
+    }
+
+    private fun releaseProcessing() {
+        runCatching { aec?.release() }; aec = null
+        runCatching { ns?.release() }; ns = null
+        runCatching { agc?.release() }; agc = null
     }
 
     /**
@@ -224,6 +303,7 @@ class Ear(
         // No falling back from one source to the other. If playback capture was asked for
         // and did not open, saying so beats quietly listening to the room instead and
         // leaving someone to wonder why the robot hears the people talking.
+        if (projection != null) sourceName = "celular"
         val rec = (if (projection != null) openPlaybackCapture(projection, minBuf)
                    else openMicrophone(minBuf))
             ?: run { running = false; return }
@@ -320,5 +400,6 @@ class Ear(
 
         runCatching { rec.stop() }
         rec.release()
+        releaseProcessing()
     }
 }

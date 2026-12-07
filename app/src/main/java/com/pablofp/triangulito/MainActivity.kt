@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -208,45 +209,106 @@ private fun Panel() {
         // ---------------------------------------------------------------- tempo
         Section("Tempo") {
             Text(
-                "¿Quién decide a qué velocidad baila?",
+                "¿De dónde sale la velocidad del baile?",
                 style = MaterialTheme.typography.bodyMedium
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PickButton("Automático", selected = ear.autoTempo) {
-                    DanceService.saveAutoTempo(ctx, true)
+            // Three sources, not "automatic with a fallback". They fail in ways that have
+            // nothing to do with each other, so which one is answering has to be a choice
+            // you made and can see, never something the app decided quietly.
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PickButton("Micrófono", selected = ear.tempoMode == TempoMode.MIC) {
+                        DanceService.saveTempoMode(ctx, TempoMode.MIC)
+                    }
+                    PickButton("Base de BPM", selected = ear.tempoMode == TempoMode.DATABASE) {
+                        DanceService.saveTempoMode(ctx, TempoMode.DATABASE)
+                    }
                 }
-                PickButton("Manual", selected = !ear.autoTempo) {
-                    DanceService.saveAutoTempo(ctx, false)
+                PickButton("Manual", selected = ear.tempoMode == TempoMode.MANUAL) {
+                    DanceService.saveTempoMode(ctx, TempoMode.MANUAL)
                 }
             }
 
-            if (ear.autoTempo) {
-                Text(
-                    "El celular escucha la música, le mide el tempo y se lo manda al robot.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                // Only here: in manual mode this dial changes nothing you would notice, and
-                // a control that does nothing is worse than no control.
-                Labelled("Sensib.", "${(ear.sensitivity * 100).toInt()}%") {
-                    Slider(
-                        value = ear.sensitivity.coerceIn(0f, 1f),
-                        onValueChange = { DanceService.saveSensitivity(ctx, it) },
-                        valueRange = 0f..1f,
+            when (ear.tempoMode) {
+                TempoMode.MIC -> {
+                    Text(
+                        "Automático, oyendo: el celular escucha la música, le mide el tempo " +
+                            "y se lo manda al robot. Anda con cualquier cosa que suene, " +
+                            "pero puede errarle.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Labelled("Sensib.", "${(ear.sensitivity * 100).toInt()}%") {
+                        Slider(
+                            value = ear.sensitivity.coerceIn(0f, 1f),
+                            onValueChange = { DanceService.saveSensitivity(ctx, it) },
+                            valueRange = 0f..1f,
+                        )
+                    }
+                    Text(
+                        "Cuánta evidencia pide antes de arriesgar un tempo. A la derecha " +
+                            "caza antes y se equivoca más seguido; a la izquierda solo " +
+                            "habla cuando está seguro. 50% es como venía andando.",
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
-                Text(
-                    "Cuánta evidencia pide antes de arriesgar un tempo. A la derecha caza " +
-                        "antes y se equivoca más seguido; a la izquierda solo habla cuando " +
-                        "está seguro, y con música densa puede no hablar nunca. 50% es como " +
-                        "venía andando.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            } else {
-                Text(
-                    "Lo fijás vos con el slider. El oído sigue midiendo el tempo y " +
-                        "mostrándolo más abajo, pero no se lo manda al robot.",
-                    style = MaterialTheme.typography.bodySmall
-                )
+
+                TempoMode.DATABASE -> {
+                    Text(
+                        "Automático, por nombre: lee qué tema está sonando (Spotify, " +
+                            "YouTube Music, cualquiera) y busca su tempo en una base " +
+                            "pública. No usa el micrófono, así que no le molesta el ruido " +
+                            "ni el parlante. Sirve para Spotify, que no deja capturar su " +
+                            "audio.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Ojo: la base no tiene todos los temas. Probado sobre diez temas " +
+                            "tuyos, cuatro tenían el dato. Cuando no está, te lo dice acá " +
+                            "abajo en vez de quedarse callado.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+
+                    if (!ear.notifAccess) {
+                        Text(
+                            "Para ver qué suena hace falta darle acceso a notificaciones. " +
+                                "Es el único permiso que Android no deja pedir con un " +
+                                "cartel: se activa a mano y lo podés sacar cuando quieras.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(onClick = {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            )
+                        }) { Text("Abrir el permiso de notificaciones") }
+                    }
+
+                    Button(
+                        enabled = robot.connected && ear.notifAccess,
+                        onClick = { DanceService.send(ctx, DanceService.ACTION_FOLLOW) }
+                    ) { Text("Seguir lo que suena") }
+
+                    Text(
+                        buildString {
+                            appendLine(ear.track ?: "nada todavía")
+                            ear.trackBpm?.let { appendLine("%.0f BPM".format(it)) }
+                            ear.trackNote?.let { appendLine(it) }
+                        }.trim(),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                    )
+                }
+
+                TempoMode.MANUAL -> {
+                    Text(
+                        "Lo fijás vos con el slider y nada lo pisa.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            // The slider belongs to manual, and is also the way out when neither automatic
+            // mode has an answer - so it stays reachable there too, just not as the default.
+            if (ear.tempoMode == TempoMode.MANUAL) {
                 Labelled("Tempo", "${robot.bpm.toInt()} BPM") {
                     Slider(
                         value = robot.bpm.coerceIn(50f, 200f),
@@ -315,10 +377,12 @@ private fun Panel() {
             // read back to someone else when it is not happening.
             Text(
                 ("grave %.0f   corte %.0f   golpes %d\n" +
-                    "tempo %s (conf %.2f)   robot %.0f BPM").format(
+                    "tempo %s (conf %.2f)   robot %.0f BPM\n" +
+                    "entrada %s   apagado %s").format(
                     ear.bassDb, ear.gateDb, ear.beats,
                     ear.estimateBpm?.toInt()?.toString() ?: "sin estimar",
                     ear.confidence, robot.bpm,
+                    ear.sourceName, ear.effectsOff.ifBlank { "nada" },
                 ),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
