@@ -282,10 +282,11 @@ class DanceService : Service() {
                     // of them a tempo. A number that can quietly stop existing has to be on
                     // the wire where it can be seen.
                     Robot.send(
-                        "mic bass=%.1f gate=%.0f music=%d beats=%d bpm=%s conf=%.2f"
+                        "mic bass=%.1f gate=%.0f music=%d beats=%d bpm=%s conf=%.2f blk=%.1f"
                             .format(
                                 bass, gate, if (l.music) 1 else 0, l.beats,
                                 l.estimateBpm?.toInt()?.toString() ?: "-", l.confidence,
+                                ear?.blockMs ?: 0f,
                             )
                     )
                 }

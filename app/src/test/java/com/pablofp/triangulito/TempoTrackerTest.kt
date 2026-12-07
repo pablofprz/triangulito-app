@@ -149,6 +149,38 @@ class TempoTrackerTest {
         assertTrue("dijo $bpm en vez de ${bpmOf(period)}", abs(bpm - bpmOf(period)) < 5f)
     }
 
+    /**
+     * The bug the robot's own log caught. The tracker assumed blocks of 1024 samples at
+     * 44.1 kHz, about 23 ms; the phone delivers blocks about four times shorter. Every period
+     * it searched was therefore four times wrong, the real beat fell outside the range
+     * entirely, and it locked onto a sub-multiple - reporting 69 BPM while the music was near
+     * 140. The block duration is now measured and handed in.
+     */
+    @Test
+    fun `funciona con bloques mucho mas cortos que el default`() {
+        val shortBlock = 5.8f                          // what the phone actually delivers
+        val t = TempoTracker(blockMs = shortBlock)
+        val period = (500f / shortBlock).toInt()       // 120 BPM
+        val rnd = Random(13)
+        val total = (12_000f / shortBlock).toInt()
+        repeat(total) { i ->
+            t.push(if (i % period == 0) 1f else 0.02f * rnd.nextFloat(), i * shortBlock.toLong())
+        }
+        val bpm = t.bpm
+        assertTrue("no estimo nada: confianza ${t.confidence}", bpm != null)
+        val expected = 60000f / (period * shortBlock)
+        assertTrue("dijo $bpm en vez de ~$expected", abs(bpm!! - expected) < 5f)
+    }
+
+    @Test
+    fun `cambiar la duracion de bloque reinicia el estado`() {
+        val t = TempoTracker()
+        repeat(600) { t.push(if (it % 21 == 0) 1f else 0f) }
+        assertTrue(t.bpm != null)
+        t.blockMs = 5.8f
+        assertTrue("se quedo con una estimacion hecha con la duracion vieja", t.bpm == null)
+    }
+
     @Test
     fun `no dice nada hasta tener señal suficiente`() {
         val r = Rig()

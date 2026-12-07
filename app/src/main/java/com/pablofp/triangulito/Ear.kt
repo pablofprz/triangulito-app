@@ -40,6 +40,11 @@ class Ear(
     var peakDb: Float = -120f
         private set
 
+    /** The measured duration of one block of audio, for whoever wants to check it. */
+    @Volatile
+    var blockMs: Float = 0f
+        private set
+
     /**
      * Keep measuring but stop acting. Used while the robot's own noise is being measured: it
      * has to be dancing for that, and a beat sent during the measurement would be a beat
@@ -113,6 +118,14 @@ class Ear(
         while (running) {
             val n = rec.read(buf, 0, BLOCK)
             if (n <= 0) continue
+
+            // Measured, not assumed. The read does not have to return what was asked for, and
+            // on this phone it returns about a quarter of it - which made every period the
+            // tempo tracker was searching for four times wrong, and put the real beat outside
+            // the range it looked at. Derive the block duration from the samples that actually
+            // arrived.
+            blockMs = n.toFloat() / SAMPLE_RATE * 1000f
+            detector.blockMs = blockMs
 
             var sum = 0f
             var bassSum = 0f

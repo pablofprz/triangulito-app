@@ -108,6 +108,15 @@ class Detector(
     private val tracker = TempoTracker()
 
     val tempoBpm: Float? get() = tracker.bpm
+
+    /**
+     * How long one block of audio really lasts, in milliseconds. Everything in the tempo
+     * tracker is derived from this, so it is measured by whoever reads the microphone and
+     * passed in - never assumed from the buffer size.
+     */
+    var blockMs: Float
+        get() = tracker.blockMs
+        set(value) { tracker.blockMs = value }
     val tempoConfidence: Float get() = tracker.confidence
 
     var musicOn: Boolean = false
@@ -205,7 +214,7 @@ class Detector(
             // The tracker gets the rise signal raw. Autocorrelation wants the continuous
             // function, not a decision about it - thresholding first throws away exactly the
             // weak-but-regular evidence it is best at using.
-            tracker.push(rise)?.let { events += Event.Tempo(it) }
+            tracker.push(rise, nowMs)?.let { events += Event.Tempo(it) }
 
             var level = 0f
             if (histN > 0) {
