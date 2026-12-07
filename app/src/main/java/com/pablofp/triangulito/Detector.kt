@@ -41,7 +41,22 @@ class Detector(
          * lets go: the average is already high and a kick barely clears it. A kick is an
          * ATTACK, though - a rise - and a sustained bass note is not, however loud it is.
          */
-        const val RISE_FACTOR = 0.6f
+        const val RISE_FACTOR = 0.25f
+
+        /**
+         * One pole of the envelope follower, applied twice. About 90 ms of smoothing all
+         * told: enough to kill the per-block ripple, short enough that a kick still arrives
+         * as a rise rather than as a slow swell.
+         */
+        const val ENV_SMOOTH = 0.35f
+
+        /**
+         * The rise is measured against the envelope this many blocks ago, about 90 ms, not
+         * against the previous block. Once the envelope is smoothed, a kick's attack is
+         * spread over two or three blocks, so a block-to-block difference only ever sees a
+         * slice of it and the whole thing reads as quieter than it is.
+         */
+        const val DIFF_BLOCKS = 4
 
         /** 230 BPM ceiling; also keeps one kick from registering twice. */
         const val BEAT_GAP_MS = 260L
@@ -114,7 +129,9 @@ class Detector(
     private var histAt = 0
 
     private var loudRun = 0
-    private var previousEnergy = 0f
+    private var envelopeFast = 0f
+    private var envelope = 0f
+    private val envDelay = FloatArray(DIFF_BLOCKS)     // oldest first
     private var armed = true
     private var lastMusicMs = 0L
     private var lastBeatMs = 0L
@@ -125,7 +142,9 @@ class Detector(
         histN = 0
         histAt = 0
         loudRun = 0
-        previousEnergy = 0f
+        envelopeFast = 0f
+        envelope = 0f
+        envDelay.fill(0f)
         armed = true
         tracker.reset()
         lastMusicMs = 0L
@@ -163,10 +182,24 @@ class Detector(
             }
         }
 
-        // The rise, half-wave rectified: how much louder this block is than the last one. Falls
-        // are not onsets.
-        val rise = maxOf(0f, energy - previousEnergy)
-        previousEnergy = energy
+        // Smooth the level into an envelope BEFORE differencing it.
+        //
+        // This is not polish, it is the difference between working and not working on real
+        // music. Energy is measured over 1024 samples, about 23 ms, and bass lives between 60
+        // and 200 Hz - so the window holds between one and a half and five cycles, and the
+        // energy it measures swings with wherever the waveform's phase happens to fall. That
+        // ripple has nothing to do with rhythm, and differencing it raw produced an onset
+        // signal made mostly of ripple: the tracker then reported 86 BPM for a 123 BPM signal
+        // with a confidence of 0.57, which is worse than reporting nothing. Two cascaded
+        // one-poles throw the ripple away and still let a kick's attack through in two or
+        // three blocks.
+        envelopeFast += ENV_SMOOTH * (energy - envelopeFast)
+        envelope += ENV_SMOOTH * (envelopeFast - envelope)
+
+        val past = envDelay[0]
+        for (k in 0 until DIFF_BLOCKS - 1) envDelay[k] = envDelay[k + 1]
+        envDelay[DIFF_BLOCKS - 1] = envelope
+        val rise = maxOf(0f, envelope - past)
 
         if (musicOn) {
             // The tracker gets the rise signal raw. Autocorrelation wants the continuous

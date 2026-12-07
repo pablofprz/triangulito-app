@@ -184,6 +184,44 @@ class DetectorTest {
         )
     }
 
+    /**
+     * The case that was silently killing the tempo on real music.
+     *
+     * Energy is measured over 1024 samples, about 23 ms. Bass lives between 60 and 200 Hz, so
+     * that window holds between one and a half and five cycles of it - and the energy measured
+     * in it therefore swings with where the waveform's phase happens to fall, by a lot, for
+     * reasons that have nothing to do with rhythm. Differencing that raw gives an onset signal
+     * mostly made of ripple, with no periodicity in it, so the tracker never reaches any
+     * confidence and never reports a tempo at all. The robot's command log showed it: 311
+     * commands received, not one of them a tempo.
+     */
+    @Test
+    fun `encuentra el tempo aunque la energia por bloque tenga rizo`() {
+        val r = Rig()
+        val base = energyFor(-35f)
+        val beatBlocks = 21
+        val total = 520                      // about 12 seconds
+
+        for (i in 0 until total) {
+            val phase = i % beatBlocks
+            val kick = 1f + 1.2f * kotlin.math.exp(-phase / 3f)
+            // The ripple: ±45% of the level, cycling every few blocks, unrelated to the beat.
+            val ripple = 1f + 0.45f * kotlin.math.sin(i * 2.3f)
+            r.feedEnergy(base * kick * ripple, 1)
+        }
+
+        val bpm = r.det.tempoBpm
+        assertTrue(
+            "no estimo tempo: confianza ${r.det.tempoConfidence}",
+            bpm != null
+        )
+        val expected = 60000f / (beatBlocks * 23.2f)
+        assertTrue(
+            "dijo $bpm en vez de ~$expected (confianza ${r.det.tempoConfidence})",
+            kotlin.math.abs(bpm!! - expected) < 8f
+        )
+    }
+
     @Test
     fun `el umbral manda y es absoluto`() {
         val r = Rig()

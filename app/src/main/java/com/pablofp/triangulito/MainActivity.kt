@@ -222,8 +222,11 @@ private fun Panel() {
             // The numbers stay. A picture shows what is happening; a number is what you can
             // read back to someone else when it is not happening.
             Text(
-                "grave %.0f   corte %.0f   pico %.0f   tempo %.0f   golpes %d".format(
-                    ear.bassDb, ear.gateDb, ear.peakDb, robot.bpm, ear.beats
+                ("grave %.0f   corte %.0f   golpes %d\n" +
+                    "tempo %s (conf %.2f)   robot %.0f BPM").format(
+                    ear.bassDb, ear.gateDb, ear.beats,
+                    ear.estimateBpm?.toInt()?.toString() ?: "sin estimar",
+                    ear.confidence, robot.bpm,
                 ),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,

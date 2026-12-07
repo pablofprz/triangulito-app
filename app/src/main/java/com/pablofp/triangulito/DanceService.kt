@@ -32,6 +32,9 @@ object Listening {
         val thresholdDb: Float = -55f,
         /** The level that actually decides: the threshold, or one step below while playing. */
         val gateDb: Float = -55f,
+        /** The tempo this phone has worked out, and how sure it is. Null until it is. */
+        val estimateBpm: Float? = null,
+        val confidence: Float = 0f,
         val error: String? = null,
         /** Oldest first, in dBFS. Drawn as the bars behind the threshold line. */
         val levels: List<Float> = emptyList(),
@@ -249,7 +252,8 @@ class DanceService : Service() {
                 refreshNotification()
             },
             onLevel = { bass, wide ->
-                val gate = ear?.detector?.gateDb ?: Listening.state.value.thresholdDb
+                val detector = ear?.detector
+                val gate = detector?.gateDb ?: Listening.state.value.thresholdDb
                 Listening.update {
                     val hist = it.levels + bass
                     it.copy(
@@ -257,6 +261,8 @@ class DanceService : Service() {
                         wideDb = wide,
                         peakDb = maxOf(it.peakDb, bass),
                         gateDb = gate,
+                        estimateBpm = detector?.tempoBpm,
+                        confidence = detector?.tempoConfidence ?: 0f,
                         levels = if (hist.size > Listening.HISTORY)
                             hist.subList(hist.size - Listening.HISTORY, hist.size) else hist,
                     )
@@ -271,9 +277,16 @@ class DanceService : Service() {
                     // Echoed over USB by the firmware. Without it the phone side is a black
                     // box, readable only through someone describing a bar on a screen.
                     val l = Listening.state.value
+                    // bpm and conf are in here because the tempo once stopped being sent
+                    // at all and nothing said so: 311 commands in the robot's log and not one
+                    // of them a tempo. A number that can quietly stop existing has to be on
+                    // the wire where it can be seen.
                     Robot.send(
-                        "mic bass=%.1f wide=%.1f thr=%.0f music=%d beats=%d"
-                            .format(bass, wide, l.thresholdDb, if (l.music) 1 else 0, l.beats)
+                        "mic bass=%.1f gate=%.0f music=%d beats=%d bpm=%s conf=%.2f"
+                            .format(
+                                bass, gate, if (l.music) 1 else 0, l.beats,
+                                l.estimateBpm?.toInt()?.toString() ?: "-", l.confidence,
+                            )
                     )
                 }
             },
