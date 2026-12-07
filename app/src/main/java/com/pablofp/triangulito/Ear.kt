@@ -46,7 +46,20 @@ class Ear(
         private const val BEAT_FACTOR = 1.30f
         private const val BEAT_GAP_MS = 260L    // 230 BPM ceiling; also debounces one kick
         private const val HYSTERESIS_DB = 6f    // easier to stay than to start, so it settles
-        private const val MUSIC_OFF_MS = 1200L
+
+        // A door slamming, a chair, a hand brushing the phone: one loud block is not music.
+        // Asking for a few in a row is what stops the dance from starting on its own, and it
+        // costs about 70 ms of reaction time, which nobody can see.
+        private const val MUSIC_ON_BLOCKS = 3
+
+        // How long the bass has to stay under the gate before the music counts as over. This
+        // is the whole of the stopping delay on this side, so it is kept short: a bar of
+        // silence inside a song is longer than this, but the robot drifting for a beat is
+        // much less annoying than it carrying on for a second and a half after the music.
+        private const val MUSIC_OFF_MS = 600L
+
+        /** How long a silence has to last before the beat window is thrown away. */
+        private const val HIST_CLEAR_MS = 3000L
     }
 
     @Volatile var thresholdDb: Float = -55f
@@ -116,6 +129,7 @@ class Ear(
 
         var lp = 0f                      // one-pole lowpass state: the kick, not the voice
         var musicOn = false
+        var loudRun = 0                  // consecutive blocks over the gate
         var lastMusicMs = 0L
         var lastBeatMs = 0L
         var lastReportMs = 0L
@@ -145,10 +159,14 @@ class Ear(
 
             if (loud) {
                 lastMusicMs = now
-                if (!musicOn) { musicOn = true; onMusic(true) }
-            } else if (musicOn && now - lastMusicMs > MUSIC_OFF_MS) {
-                musicOn = false
-                onMusic(false)
+                loudRun++
+                if (!musicOn && loudRun >= MUSIC_ON_BLOCKS) { musicOn = true; onMusic(true) }
+            } else {
+                loudRun = 0
+                if (musicOn && now - lastMusicMs > MUSIC_OFF_MS) {
+                    musicOn = false
+                    onMusic(false)
+                }
             }
 
             // The running average only counts while there is music. Feeding it silence is how
@@ -168,7 +186,12 @@ class Ear(
                 hist[histAt] = bass
                 histAt = (histAt + 1) % HIST_BLOCKS
                 if (histN < HIST_BLOCKS) histN++
-            } else {
+            } else if (now - lastMusicMs > HIST_CLEAR_MS) {
+                // The window is only forgotten after a real silence. Clearing it on every
+                // brief dip under the gate meant the half second of warm-up never completed
+                // while the level sat near the threshold, so no beat was ever sent: the robot
+                // then stood still on its timeout even though the app said there was music.
+                // Measured on the bench, thr=-55 with peaks at -51.9: beats=0 throughout.
                 histN = 0
                 histAt = 0
             }

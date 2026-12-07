@@ -251,16 +251,38 @@ object Robot {
     /** Queue one line for the robot. Safe to call from any thread. */
     fun send(line: String) {
         synchronized(queue) {
-            // Under a dragged slider the queue can grow faster than BLE drains it. Position
-            // updates and telemetry are worth nothing once stale, so the newest wins and the
-            // old ones go. Commands that mean something ("play", "save") are never dropped.
-            if (queue.size >= 12) {
-                val stale = queue.firstOrNull { it.startsWith("servo ") || it.startsWith("mic ") }
-                if (stale != null) queue.remove(stale) else queue.pollFirst()
+            // Starting and stopping must not wait behind telemetry. "takes ages to stop" is
+            // what a queue of stale mic reports in front of a "stop" looks like from outside,
+            // so these jump the line and throw the stale reports away on the way past.
+            val urgent = line == "stop" || line == "play" || line == "listen"
+            if (urgent) {
+                queue.removeAll { it.startsWith("mic ") }
+                queue.addFirst(line)
+            } else {
+                // Under a dragged slider the queue can grow faster than BLE drains it.
+                // Position updates and telemetry are worth nothing once stale, so the newest
+                // wins. Commands that mean something ("save") are never dropped.
+                if (queue.size >= 12) {
+                    val stale =
+                        queue.firstOrNull { it.startsWith("servo ") || it.startsWith("mic ") }
+                    if (stale != null) queue.remove(stale) else queue.pollFirst()
+                }
+                queue.addLast(line)
             }
-            queue.addLast(line)
         }
         drain()
+    }
+
+    /**
+     * Start or stop the free-running dance, showing the change immediately.
+     *
+     * The button used to be driven only by state notifications coming back from the robot, so
+     * while those were not arriving it never stopped saying "Play". Deciding locally and
+     * letting the next notification correct it means the control always answers the finger.
+     */
+    fun setPlaying(on: Boolean) {
+        _state.value = _state.value.copy(playing = on, mode = if (on) 1 else 0)
+        send(if (on) "play" else "stop")
     }
 
     @SuppressLint("MissingPermission")

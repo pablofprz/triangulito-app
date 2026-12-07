@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -141,12 +146,11 @@ private fun Panel() {
         // ---------------------------------------------------------------- dance
         Section("Baile") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val dancing = robot.playing && robot.mode == 1
                 Button(
                     enabled = robot.connected,
-                    onClick = {
-                        Robot.send(if (robot.playing && robot.mode == 1) "stop" else "play")
-                    }
-                ) { Text(if (robot.playing && robot.mode == 1) "Stop" else "Play") }
+                    onClick = { Robot.setPlaying(!dancing) }
+                ) { Text(if (dancing) "Parar" else "Bailar") }
 
                 Button(
                     enabled = robot.connected,
@@ -185,27 +189,25 @@ private fun Panel() {
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
-            // Raw numbers on purpose. Two numbers next to each other can be lined up by
-            // looking; a bar has to be guessed at, and guessing is what cost whole evenings.
+            LevelMeter(
+                levels = ear.levels,
+                thresholdDb = ear.thresholdDb,
+                onThreshold = { DanceService.saveThreshold(ctx, it) },
+            )
+            Text(
+                "Arrastrá la línea hasta justo encima del ruido de fondo. Las barras que la " +
+                    "pasan cuentan como música; las que no, son silencio. Queda guardada en " +
+                    "el teléfono.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            // The numbers stay. A picture shows what is happening; a number is what you can
+            // read back to someone else when it is not happening.
             Text(
                 "grave %.0f   pico %.0f   umbral %.0f   total %.0f   golpes %d".format(
                     ear.bassDb, ear.peakDb, ear.thresholdDb, ear.wideDb, ear.beats
                 ),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
-            )
-            Labelled("Umbral", "${ear.thresholdDb.toInt()} dB") {
-                Slider(
-                    value = ear.thresholdDb,
-                    onValueChange = { DanceService.saveThreshold(ctx, it) },
-                    valueRange = -90f..-20f,
-                )
-            }
-            Text(
-                "Más alto = menos sensible. La música suele leer cerca de -30 y una " +
-                    "habitación en silencio cerca de -60: poné el corte en el medio. " +
-                    "Queda guardado en el teléfono.",
-                style = MaterialTheme.typography.bodySmall
             )
         }
 
@@ -300,6 +302,67 @@ private fun AngleField(
             .width(86.dp)
             .onFocusChanged { if (it.isFocused) preview() else commit() }
     )
+}
+
+/**
+ * The level over the last few seconds as bars, with the threshold as a line you drag.
+ *
+ * This replaced a slider, and the difference is not cosmetic. A slider asks you to pick a
+ * number and then guess whether it was the right one; here the background noise is drawn
+ * right next to the line, so setting it is just putting the line above the noise and under
+ * the music. The numbers below stay for when you have to tell someone what you are seeing.
+ */
+@Composable
+private fun LevelMeter(
+    levels: List<Float>,
+    thresholdDb: Float,
+    onThreshold: (Float) -> Unit,
+) {
+    val topDb = -20f
+    val bottomDb = -90f
+    val span = topDb - bottomDb
+
+    val loud = MaterialTheme.colorScheme.primary
+    val quiet = MaterialTheme.colorScheme.outlineVariant
+    val line = MaterialTheme.colorScheme.error
+    val back = MaterialTheme.colorScheme.surfaceVariant
+
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(170.dp)
+            .pointerInput(Unit) {
+                fun report(y: Float) {
+                    val h = size.height.toFloat()
+                    if (h > 0f) onThreshold((topDb - (y / h) * span).coerceIn(bottomDb, topDb))
+                }
+                detectVerticalDragGestures(
+                    onDragStart = { report(it.y) },
+                    onVerticalDrag = { change, _ -> report(change.position.y) },
+                )
+            }
+    ) {
+        val h = size.height
+        val w = size.width
+        fun yOf(db: Float) = ((topDb - db.coerceIn(bottomDb, topDb)) / span) * h
+
+        drawRect(back)
+
+        // Always divided into the full history, so the bars march leftwards as they fill
+        // instead of stretching to fit and making a quiet room look like a loud one.
+        val barWidth = w / Listening.HISTORY
+        levels.forEachIndexed { i, db ->
+            val y = yOf(db)
+            drawRect(
+                color = if (db > thresholdDb) loud else quiet,
+                topLeft = Offset(i * barWidth, y),
+                size = Size(barWidth * 0.75f, h - y),
+            )
+        }
+
+        val ty = yOf(thresholdDb)
+        drawLine(line, Offset(0f, ty), Offset(w, ty), strokeWidth = 5f)
+    }
 }
 
 @Composable

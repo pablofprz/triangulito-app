@@ -18,6 +18,10 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** What the ear is hearing, for the screen to show. */
 object Listening {
+
+    /** About nine seconds of level at ten readings a second: enough to see a rhythm. */
+    const val HISTORY = 90
+
     data class S(
         val on: Boolean = false,
         val bassDb: Float = -120f,
@@ -27,6 +31,8 @@ object Listening {
         val beats: Int = 0,
         val thresholdDb: Float = -55f,
         val error: String? = null,
+        /** Oldest first, in dBFS. Drawn as the bars behind the threshold line. */
+        val levels: List<Float> = emptyList(),
     )
 
     private val _state = MutableStateFlow(S())
@@ -191,7 +197,14 @@ class DanceService : Service() {
             },
             onLevel = { bass, wide ->
                 Listening.update {
-                    it.copy(bassDb = bass, wideDb = wide, peakDb = maxOf(it.peakDb, bass))
+                    val hist = it.levels + bass
+                    it.copy(
+                        bassDb = bass,
+                        wideDb = wide,
+                        peakDb = maxOf(it.peakDb, bass),
+                        levels = if (hist.size > Listening.HISTORY)
+                            hist.subList(hist.size - Listening.HISTORY, hist.size) else hist,
+                    )
                 }
                 val now = System.currentTimeMillis()
                 if (now - lastTelemetryMs > 500) {
