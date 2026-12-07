@@ -133,6 +133,71 @@ class BeatChainTest {
         assertEquals(small.tempoBpm!!, big.tempoBpm!!, 0.01f)
     }
 
+    /**
+     * How long until it knows, and how long until it changes its mind.
+     *
+     * "Tarda mucho en reconocer el bpm, lo hace pero tarda unos segundos" is a latency
+     * complaint, and latency was never measured here - it was the sum of several waits each of
+     * which looked harmless on its own. This prints both numbers so tuning them stops being a
+     * matter of opinion.
+     */
+    private fun latencyTo(audio: ShortArray, target: Float, tolerance: Float): Float? {
+        val spectral = Spectral(sampleRate)
+        val det = Detector(thresholdDb = -55f)
+        det.frameMs = spectral.frameMs
+        var frames = 0
+        for (sample in audio) {
+            if (!spectral.pushSample(sample)) continue
+            frames++
+            val nowMs = (frames * spectral.frameMs).toLong()
+            det.push(spectral.takeBass(), spectral.computeFlux(), nowMs)
+            val bpm = det.tempoBpm
+            if (bpm != null && abs(bpm - target) <= tolerance) return nowMs / 1000f
+        }
+        return null
+    }
+
+    @Test
+    fun `reconoce el tempo en pocos segundos`() {
+        val t = latencyTo(music(bpm = 120f, seconds = 20f), target = 120f, tolerance = 5f)
+        println("LATENCIA  primer reconocimiento a 120 BPM: %s s".format(t))
+        assertTrue("nunca lo reconocio", t != null)
+        assertTrue("tardo %.1f s en reconocer el tempo".format(t), t!! < 3.0f)
+    }
+
+    @Test
+    fun `sigue un cambio de tempo en pocos segundos`() {
+        val first = music(bpm = 120f, seconds = 12f, seed = 2)
+        val second = music(bpm = 150f, seconds = 14f, seed = 3)
+        val audio = ShortArray(first.size + second.size)
+        first.copyInto(audio)
+        second.copyInto(audio, first.size)
+
+        val spectral = Spectral(sampleRate)
+        val det = Detector(thresholdDb = -55f)
+        det.frameMs = spectral.frameMs
+        var frames = 0
+        var changeAt = -1f
+        var followedAt: Float? = null
+        for ((index, sample) in audio.withIndex()) {
+            if (!spectral.pushSample(sample)) continue
+            frames++
+            val nowMs = (frames * spectral.frameMs).toLong()
+            det.push(spectral.takeBass(), spectral.computeFlux(), nowMs)
+            if (index >= first.size && changeAt < 0f) changeAt = nowMs / 1000f
+            val bpm = det.tempoBpm
+            if (changeAt >= 0f && followedAt == null && bpm != null && abs(bpm - 150f) <= 6f) {
+                followedAt = nowMs / 1000f
+            }
+        }
+        println("LATENCIA  seguir un cambio 120 -> 150: %s s".format(followedAt?.minus(changeAt)))
+        assertTrue("nunca siguio el cambio", followedAt != null)
+        assertTrue(
+            "tardo %.1f s en seguir el cambio".format(followedAt!! - changeAt),
+            followedAt - changeAt < 5.0f
+        )
+    }
+
     @Test
     fun `no estima tempo en silencio`() {
         val silence = ShortArray(sampleRate * 10) { (Random(it).nextInt(-12, 12)).toShort() }

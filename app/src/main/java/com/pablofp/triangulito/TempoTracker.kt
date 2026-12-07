@@ -56,15 +56,28 @@ class TempoTracker(
          * out as twenty tempo changes in four seconds on the robot's log - each one a BLE
          * write competing with the beats, and each one yanking the dance.
          */
-        const val REPORT_EVERY_MS = 1500L
+        const val REPORT_EVERY_MS = 600L
 
         /** How hard a new estimate pulls the reported tempo. One bad estimate must not jerk it. */
-        private const val SMOOTH = 0.35f
+        private const val SMOOTH = 0.5f
 
-        /** Seconds of signal before any claim, and the window the correlation looks at. */
-        private const val WARMUP_MS = 4000f
-        private const val WINDOW_MS = 8000f
-        private const val UPDATE_EVERY_MS = 400f
+        /**
+         * How much signal before any claim, and how much the correlation looks at.
+         *
+         * These were 4000 and 8000, and that was the whole of "tarda unos segundos en
+         * reconocer el bpm": measured, four seconds to the first answer and five to follow a
+         * change. Each wait looked harmless on its own and they added up.
+         *
+         * 1400 is the floor, not a preference. Candidate periods are capped at a third of the
+         * window, so half a second of beat - 120 a minute - is not even searchable until about
+         * 1.5 s of signal has arrived. Measured at 1200 the first answer came no sooner.
+         *
+         * The window stops at 3500 for the opposite reason: 60 beats a minute is a period of
+         * one second, and a third of 3500 leaves just enough room to look for it.
+         */
+        private const val WARMUP_MS = 1400f
+        private const val WINDOW_MS = 3500f
+        private const val UPDATE_EVERY_MS = 250f
 
         private const val PREFERENCE_WIDTH = 0.7f
         private const val PREFERRED_BPM = 120f
