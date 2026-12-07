@@ -49,6 +49,10 @@ object Listening {
         val sensitivity: Float = Detector.SENSITIVITY_DEFAULT,
         /** False means the tempo is whatever the slider says; the ear stops sending one. */
         val autoTempo: Boolean = true,
+        /** Seconds left of a recording in progress, 0 when none is running. */
+        val recordingLeft: Int = 0,
+        /** The last recording written, ready to be shared. */
+        val recordedPath: String? = null,
     )
 
     private val _state = MutableStateFlow(S())
@@ -80,6 +84,7 @@ class DanceService : Service() {
         const val ACTION_TAP = "tap"          // ...or listen to what the phone is playing
         const val ACTION_QUIET = "quiet"      // ...and close it again
         const val ACTION_CALIBRATE = "calibrate"
+        const val ACTION_RECORD = "record"
         const val ACTION_SHUTDOWN = "shutdown"
 
         /** The screen-capture consent, handed over from the Activity that collected it. */
@@ -236,6 +241,7 @@ class DanceService : Service() {
             ACTION_LISTEN -> { stopListening(); promote(withMic = true); startListening(null) }
             ACTION_TAP -> startTap(intent)
             ACTION_QUIET -> { stopListening(); promote(withMic = false) }
+            ACTION_RECORD -> recordSample()
             ACTION_CALIBRATE -> {
                 promote(withMic = true)
                 if (ear == null) startListening(null)
@@ -396,6 +402,10 @@ class DanceService : Service() {
                 val now = System.currentTimeMillis()
                 // The failure text can appear long after the source opened: playback capture
                 // of an app that forbids it opens perfectly and then delivers zeros.
+                val left = ear?.recordingLeft ?: 0
+                if (left != Listening.state.value.recordingLeft && left > 0) {
+                    Listening.update { st -> st.copy(recordingLeft = left) }
+                }
                 val live = ear?.failure
                 if (live != Listening.state.value.error) {
                     Listening.update { st -> st.copy(error = live) }
@@ -441,6 +451,42 @@ class DanceService : Service() {
             )
         }
         refreshNotification()
+    }
+
+    /**
+     * Capture what the ear is hearing, as a .wav, so it can be replayed through the same code
+     * on a computer.
+     *
+     * This is the instrument this round was missing. Every threshold and every constant in
+     * the detector has been tuned against audio I synthesised, and the robot's log can show
+     * what the detector concluded but never what it was given. Twenty-five seconds of the
+     * real thing closes that gap: the front end, the flux, the correlation and the tempo can
+     * all be regenerated from it exactly, as many times as needed, with nobody standing next
+     * to a speaker.
+     */
+    private fun recordSample() {
+        val e = ear ?: run {
+            Listening.update { it.copy(error = "prendé el oído antes de grabar") }
+            refreshNotification()
+            return
+        }
+        if (Listening.state.value.recordingLeft > 0) return
+        val seconds = 25
+        Listening.update { it.copy(recordingLeft = seconds, recordedPath = null) }
+        e.record(seconds) { samples, count, rate ->
+            val dir = getExternalFilesDir(null)
+            val name = "triangulito-%s-%s.wav".format(
+                if (Listening.state.value.internal) "celular" else "mic",
+                java.text.SimpleDateFormat("MMdd-HHmm", java.util.Locale.US)
+                    .format(java.util.Date())
+            )
+            val f = runCatching { Wav.write(java.io.File(dir, name), samples, count, rate) }
+                .getOrNull()
+            Listening.update {
+                it.copy(recordingLeft = 0, recordedPath = f?.absolutePath)
+            }
+            refreshNotification()
+        }
     }
 
     /**

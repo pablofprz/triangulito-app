@@ -13,3 +13,6 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Grabaciones del celular: audio de Pablo, no se publica
+grabaciones/*.wav

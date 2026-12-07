@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pablofp.triangulito.theme.TriangulitoTheme
 
@@ -206,20 +207,46 @@ private fun Panel() {
 
         // ---------------------------------------------------------------- tempo
         Section("Tempo") {
-            Button(
-                onClick = { DanceService.saveAutoTempo(ctx, !ear.autoTempo) }
-            ) { Text(if (ear.autoTempo) "Tempo: automático" else "Tempo: manual") }
-
             Text(
-                if (ear.autoTempo)
-                    "El celular mide el tempo de la música y se lo manda al robot."
-                else
-                    "El tempo lo fijás vos. El oído sigue midiendo y mostrándolo acá " +
-                        "abajo, pero no se lo manda al robot.",
-                style = MaterialTheme.typography.bodySmall
+                "¿Quién decide a qué velocidad baila?",
+                style = MaterialTheme.typography.bodyMedium
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PickButton("Automático", selected = ear.autoTempo) {
+                    DanceService.saveAutoTempo(ctx, true)
+                }
+                PickButton("Manual", selected = !ear.autoTempo) {
+                    DanceService.saveAutoTempo(ctx, false)
+                }
+            }
 
-            if (!ear.autoTempo) {
+            if (ear.autoTempo) {
+                Text(
+                    "El celular escucha la música, le mide el tempo y se lo manda al robot.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                // Only here: in manual mode this dial changes nothing you would notice, and
+                // a control that does nothing is worse than no control.
+                Labelled("Sensib.", "${(ear.sensitivity * 100).toInt()}%") {
+                    Slider(
+                        value = ear.sensitivity.coerceIn(0f, 1f),
+                        onValueChange = { DanceService.saveSensitivity(ctx, it) },
+                        valueRange = 0f..1f,
+                    )
+                }
+                Text(
+                    "Cuánta evidencia pide antes de arriesgar un tempo. A la derecha caza " +
+                        "antes y se equivoca más seguido; a la izquierda solo habla cuando " +
+                        "está seguro, y con música densa puede no hablar nunca. 50% es como " +
+                        "venía andando.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                Text(
+                    "Lo fijás vos con el slider. El oído sigue midiendo el tempo y " +
+                        "mostrándolo más abajo, pero no se lo manda al robot.",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Labelled("Tempo", "${robot.bpm.toInt()} BPM") {
                     Slider(
                         value = robot.bpm.coerceIn(50f, 200f),
@@ -229,21 +256,6 @@ private fun Panel() {
                     )
                 }
             }
-
-            Labelled("Sensib.", "${(ear.sensitivity * 100).toInt()}%") {
-                Slider(
-                    value = ear.sensitivity.coerceIn(0f, 1f),
-                    onValueChange = { DanceService.saveSensitivity(ctx, it) },
-                    valueRange = 0f..1f,
-                )
-            }
-            Text(
-                "Cuánta evidencia pide antes de arriesgar un tempo. A la derecha caza " +
-                    "antes y se equivoca más seguido; a la izquierda solo habla cuando " +
-                    "está seguro, y con música densa puede no hablar nunca. 50% es como " +
-                    "venía andando.",
-                style = MaterialTheme.typography.bodySmall
-            )
         }
 
         // ---------------------------------------------------------------- the ear
@@ -254,13 +266,13 @@ private fun Panel() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val mic = ear.on && !ear.internal
                 val tapOn = ear.on && ear.internal
-                SourceButton("Micrófono", selected = mic) {
+                PickButton("Micrófono", selected = mic) {
                     withPermissions(listening = true) {
                         DanceService.send(ctx, DanceService.ACTION_LISTEN)
                     }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    SourceButton("Lo que suena acá", selected = tapOn) { askForTap() }
+                    PickButton("Lo que suena acá", selected = tapOn) { askForTap() }
                 }
             }
             if (ear.error != null) {
@@ -310,6 +322,49 @@ private fun Panel() {
                 ),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
+            )
+
+            // The recording. Not a feature for using the robot - a way of getting the real
+            // signal off the phone, so the next round of tuning is measured instead of
+            // guessed against music I made up.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = ear.on && ear.recordingLeft == 0,
+                    onClick = { DanceService.send(ctx, DanceService.ACTION_RECORD) }
+                ) {
+                    Text(
+                        if (ear.recordingLeft > 0) "Grabando… ${ear.recordingLeft} s"
+                        else "Grabar 25 s"
+                    )
+                }
+                if (ear.recordedPath != null) {
+                    Button(onClick = {
+                        val f = java.io.File(ear.recordedPath!!)
+                        val uri = FileProvider.getUriForFile(
+                            ctx, ctx.packageName + ".files", f
+                        )
+                        ctx.startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND)
+                                    .setType("audio/wav")
+                                    .putExtra(Intent.EXTRA_STREAM, uri)
+                                    .putExtra(Intent.EXTRA_SUBJECT, f.name)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                "Mandar la grabación"
+                            )
+                        )
+                    }) { Text("Compartir") }
+                }
+            }
+            Text(
+                if (ear.recordedPath != null)
+                    "Grabado. Mandala a Drive o por mail y se analiza en la compu con el " +
+                        "mismo código que corre acá."
+                else
+                    "Graba 25 segundos de lo que está oyendo, tal cual entra. Sirve para " +
+                        "encontrar por qué falla el tempo con una canción concreta, en vez " +
+                        "de a ciegas.",
+                style = MaterialTheme.typography.bodySmall
             )
 
             // Only for the microphone. The robot cannot get into a tap on the phone's own
@@ -516,9 +571,12 @@ private fun LevelMeter(
     }
 }
 
-/** Filled when it is the source in use, outlined when it is the one you could switch to. */
+/**
+ * One option of a set. Filled when it is the one in force, outlined when it is one you could
+ * switch to - so which is active is visible without reading anything.
+ */
 @Composable
-private fun SourceButton(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun PickButton(label: String, selected: Boolean, onClick: () -> Unit) {
     if (selected) Button(onClick = onClick) { Text(label) }
     else OutlinedButton(onClick = onClick) { Text(label) }
 }

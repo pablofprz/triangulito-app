@@ -85,6 +85,42 @@ class Ear(
     @Volatile
     var muted: Boolean = false
 
+    /** The sample rate the source actually gave, once the loop has started. */
+    @Volatile
+    var sampleRate: Int = 0
+        private set
+
+    /** Seconds still to be captured, 0 when not recording. For the screen. */
+    @Volatile
+    var recordingLeft: Int = 0
+        private set
+
+    // Written by whoever calls record(), read by the ear thread: volatile, and recordAt is
+    // set before the buffer is published so the ear sees a consistent pair.
+    @Volatile
+    private var recordBuf: ShortArray? = null
+    private var recordAt = 0
+
+    @Volatile
+    private var onRecorded: ((ShortArray, Int, Int) -> Unit)? = null
+
+    /**
+     * Capture the next [seconds] of raw audio and hand it over.
+     *
+     * Deliberately the untouched samples, not the frames the detector sees: if the problem
+     * turns out to be in the front end - the window, the hop, which band the flux is summed
+     * over - a recording of the detector's input could not show it. From the audio, every
+     * other signal in the chain can be regenerated exactly.
+     */
+    fun record(seconds: Int, onDone: (ShortArray, Int, Int) -> Unit) {
+        if (recordBuf != null) return
+        val rate = if (sampleRate > 0) sampleRate else 44100
+        onRecorded = onDone
+        recordAt = 0
+        recordingLeft = seconds
+        recordBuf = ShortArray(rate * seconds)
+    }
+
     /** Last error, in Spanish, for the screen. Null when the source opened fine. */
     @Volatile
     var failure: String? = null
@@ -193,6 +229,7 @@ class Ear(
             ?: run { running = false; return }
 
         val rate = rec.sampleRate.let { if (it > 0) it else SAMPLE_RATE }
+        sampleRate = rate
         val spectral = Spectral(rate)
         detector.frameMs = spectral.frameMs
         blockMs = spectral.frameMs
@@ -207,6 +244,25 @@ class Ear(
         while (running) {
             val n = rec.read(buf, 0, BLOCK)
             if (n <= 0) continue
+
+            // Hand the raw samples to the recorder, if one is running.
+            recordBuf?.let { dest ->
+                val room = minOf(n, dest.size - recordAt)
+                if (room > 0) {
+                    System.arraycopy(buf, 0, dest, recordAt, room)
+                    recordAt += room
+                }
+                recordingLeft = ((dest.size - recordAt) / rate.toFloat()).toInt() + 1
+                if (recordAt >= dest.size) {
+                    recordBuf = null
+                    recordingLeft = 0
+                    val done = onRecorded
+                    onRecorded = null
+                    // On the ear thread, which is fine: writing a few megabytes takes much
+                    // less than the buffer AudioRecord is holding behind us.
+                    runCatching { done?.invoke(dest, recordAt, rate) }
+                }
+            }
 
             // The whole-spectrum level, only for the number on screen.
             var sum = 0f

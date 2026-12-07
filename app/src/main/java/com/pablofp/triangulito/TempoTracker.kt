@@ -91,6 +91,25 @@ class TempoTracker(
          * that passes, so there is room on both sides.
          */
         private const val OCTAVE_TOLERANCE = 0.79f
+
+        /**
+         * How close to double or half the current tempo a new estimate has to land to be
+         * read as the same tempo seen an octave away, rather than as a new one.
+         *
+         * Six percent, so it only catches what really is an octave of what is already being
+         * reported. A song that genuinely goes from 90 to 140 is not within six percent of
+         * either 70 or 280, so it comes through as the change it is.
+         */
+        private const val OCTAVE_SNAP = 0.06f
+
+        /**
+         * How many estimates in a row have to insist on the other octave before it wins.
+         *
+         * At one estimate every 250 ms this is about a second and a half. A lock that cannot
+         * be escaped would be worse than the wobble it prevents: the first octave happens to
+         * be whichever one the opening bar suggested, and it is sometimes the wrong one.
+         */
+        private const val OCTAVE_PATIENCE = 6
     }
 
     /**
@@ -130,6 +149,7 @@ class TempoTracker(
     private var smoothed: Float? = null
     private var reported: Float? = null
     private var lastReportMs = 0L
+    private var octaveInsistence = 0
 
     fun reset() {
         buf.fill(0f)
@@ -140,6 +160,7 @@ class TempoTracker(
         smoothed = null
         reported = null
         lastReportMs = 0L
+        octaveInsistence = 0
     }
 
     /**
@@ -261,8 +282,7 @@ class TempoTracker(
         }
 
         val raw = (60000f / (lagF * blockMs)).coerceIn(minBpm, maxBpm)
-        val now = smoothed
-        smoothed = if (now == null) raw else now + SMOOTH * (raw - now)
+        settle(raw)
         bpm = smoothed
 
         val value = smoothed!!
@@ -274,6 +294,59 @@ class TempoTracker(
             return value
         }
         return null
+    }
+
+    /**
+     * Fold a new estimate into the tempo being reported, and smooth it in.
+     *
+     * The averaging alone was a trap. When the estimate flips between an octave pair - 140
+     * one moment, 70 the next, which real music invites because a snare on two and four
+     * makes the pattern genuinely repeat every two beats - smoothing walks the reported value
+     * through the middle. The robot is then told 105, which is not the tempo of anything, and
+     * what you see is a tempo that keeps changing and is never right. That is the shape of
+     * "lo reconoce pero no anda bien".
+     *
+     * So an estimate that lands within [OCTAVE_SNAP] of double or half what is already being
+     * reported is treated as the same tempo seen from the other octave, and folded back
+     * instead of averaged. If it keeps insisting for [OCTAVE_PATIENCE] estimates running, it
+     * wins outright and the reported tempo jumps there in one step - no walk through the
+     * middle in that case either.
+     *
+     * Internal rather than private so a test can drive it without having to synthesise audio
+     * that happens to be octave-ambiguous. It updates [smoothed] itself and returns it: the
+     * first version left that to the caller, and the test caught the obvious consequence -
+     * a caller that forgets is a tracker with no memory, where every estimate looks like the
+     * first one and none of this logic ever runs.
+     */
+    internal fun settle(raw: Float): Float {
+        val now = smoothed
+        if (now == null) {
+            octaveInsistence = 0
+            smoothed = raw
+            return raw
+        }
+
+        var folded: Float? = null
+        for (factor in floatArrayOf(2f, 0.5f)) {
+            val candidate = raw * factor
+            if (candidate < minBpm || candidate > maxBpm) continue
+            if (abs(candidate - now) / now <= OCTAVE_SNAP) { folded = candidate; break }
+        }
+
+        if (folded == null) {
+            octaveInsistence = 0
+            smoothed = now + SMOOTH * (raw - now)
+            return smoothed!!
+        }
+
+        octaveInsistence++
+        if (octaveInsistence >= OCTAVE_PATIENCE) {
+            octaveInsistence = 0
+            smoothed = raw                // the evidence won; one step, not a walk
+            return raw
+        }
+        smoothed = now + SMOOTH * (folded - now)
+        return smoothed!!
     }
 
     /** Normalised autocorrelation of a mean-removed signal at one lag. */
