@@ -1,7 +1,10 @@
 package com.pablofp.triangulito
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -26,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -125,6 +129,29 @@ private fun Panel() {
         ask.launch(neededPermissions(listening))
     }
 
+    // Listening to the phone's own output needs the screen-cast consent. Android offers no
+    // audio-only version of that dialog, so it says "grabar o transmitir" and that is simply
+    // what has to be accepted; nothing here looks at the screen.
+    val tap = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            ctx.startForegroundService(
+                Intent(ctx, DanceService::class.java)
+                    .setAction(DanceService.ACTION_TAP)
+                    .putExtra(DanceService.EXTRA_PROJECTION_CODE, res.resultCode)
+                    .putExtra(DanceService.EXTRA_PROJECTION_DATA, res.data)
+            )
+        }
+    }
+
+    fun askForTap() {
+        withPermissions(listening = true) {
+            val mgr = ctx.getSystemService(MediaProjectionManager::class.java)
+            tap.launch(mgr.createScreenCaptureIntent())
+        }
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -170,42 +197,94 @@ private fun Panel() {
                 ) { Text(if (dancing) "Parar" else "Bailar") }
 
                 Button(
-                    enabled = robot.connected,
-                    onClick = {
-                        if (ear.on) {
-                            DanceService.send(ctx, DanceService.ACTION_QUIET)
-                        } else {
-                            withPermissions(listening = true) {
-                                DanceService.send(ctx, DanceService.ACTION_LISTEN)
-                            }
-                        }
-                    }
-                ) { Text(if (ear.on) "Cortar oído" else "Escuchar") }
+                    enabled = ear.on,
+                    onClick = { DanceService.send(ctx, DanceService.ACTION_QUIET) }
+                ) { Text("Cortar oído") }
+            }
+        }
+
+        // ---------------------------------------------------------------- tempo
+        Section("Tempo") {
+            Button(
+                onClick = { DanceService.saveAutoTempo(ctx, !ear.autoTempo) }
+            ) { Text(if (ear.autoTempo) "Tempo: automático" else "Tempo: manual") }
+
+            Text(
+                if (ear.autoTempo)
+                    "El celular mide el tempo de la música y se lo manda al robot."
+                else
+                    "El tempo lo fijás vos. El oído sigue midiendo y mostrándolo acá " +
+                        "abajo, pero no se lo manda al robot.",
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            if (!ear.autoTempo) {
+                Labelled("Tempo", "${robot.bpm.toInt()} BPM") {
+                    Slider(
+                        value = robot.bpm.coerceIn(50f, 200f),
+                        onValueChange = { Robot.send("bpm ${it.toInt()}") },
+                        valueRange = 50f..200f,
+                        enabled = robot.connected,
+                    )
+                }
             }
 
-            Labelled("Tempo", "${robot.bpm.toInt()} BPM") {
+            Labelled("Sensib.", "${(ear.sensitivity * 100).toInt()}%") {
                 Slider(
-                    value = robot.bpm.coerceIn(50f, 200f),
-                    onValueChange = { Robot.send("bpm ${it.toInt()}") },
-                    valueRange = 50f..200f,
-                    enabled = robot.connected,
+                    value = ear.sensitivity.coerceIn(0f, 1f),
+                    onValueChange = { DanceService.saveSensitivity(ctx, it) },
+                    valueRange = 0f..1f,
                 )
             }
+            Text(
+                "Cuánta evidencia pide antes de arriesgar un tempo. A la derecha caza " +
+                    "antes y se equivoca más seguido; a la izquierda solo habla cuando " +
+                    "está seguro, y con música densa puede no hablar nunca. 50% es como " +
+                    "venía andando.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
 
         // ---------------------------------------------------------------- the ear
         Section("Oído") {
+            // Two sources, picked here. Switching restarts the ear, and each one keeps its
+            // own threshold, because a loudspeaker heard across a room and the output bus
+            // itself are tens of decibels apart.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val mic = ear.on && !ear.internal
+                val tapOn = ear.on && ear.internal
+                SourceButton("Micrófono", selected = mic) {
+                    withPermissions(listening = true) {
+                        DanceService.send(ctx, DanceService.ACTION_LISTEN)
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    SourceButton("Lo que suena acá", selected = tapOn) { askForTap() }
+                }
+            }
             if (ear.error != null) {
                 Text(ear.error!!, style = MaterialTheme.typography.bodyMedium)
             }
             Text(
                 when {
-                    !ear.on -> "micrófono apagado"
+                    !ear.on -> "oído apagado"
+                    ear.internal && ear.music -> "audio del celular: suena"
+                    ear.internal -> "audio del celular: nada todavía"
                     ear.music -> "música: sí"
                     else -> "escuchando, sin música"
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
+            if (ear.internal) {
+                Text(
+                    "Escuchando directo lo que reproduce el celular: sin sala, sin " +
+                        "distancia y sin el ruido de los servos. Ojo: cada app decide si " +
+                        "deja capturarla, y varias de música dicen que no. Si las barras " +
+                        "quedan planas con música sonando, es eso y no un problema del " +
+                        "robot.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             LevelMeter(
                 levels = ear.levels,
                 thresholdDb = ear.thresholdDb,
@@ -232,6 +311,9 @@ private fun Panel() {
                 fontSize = 13.sp,
             )
 
+            // Only for the microphone. The robot cannot get into a tap on the phone's own
+            // output bus, so there is nothing to measure and nothing to protect against.
+            if (!ear.internal) {
             Button(
                 enabled = robot.connected && !ear.calibrating,
                 onClick = {
@@ -257,6 +339,7 @@ private fun Panel() {
                         "teléfono y deja el umbral justo por encima.",
                 style = MaterialTheme.typography.bodySmall
             )
+            }
         }
 
         // ---------------------------------------------------------------- servos
@@ -430,6 +513,13 @@ private fun LevelMeter(
         }
         drawLine(THRESHOLD_LINE, Offset(0f, ty), Offset(w, ty), strokeWidth = 6f)
     }
+}
+
+/** Filled when it is the source in use, outlined when it is the one you could switch to. */
+@Composable
+private fun SourceButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    if (selected) Button(onClick = onClick) { Text(label) }
+    else OutlinedButton(onClick = onClick) { Text(label) }
 }
 
 @Composable

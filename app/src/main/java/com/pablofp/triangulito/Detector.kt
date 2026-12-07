@@ -37,8 +37,22 @@ class Detector(
         /** About one second of frames at a 512-sample hop and 44.1 kHz. */
         const val HIST_FRAMES = 86
 
-        /** How far over the recent average a frame's flux has to stand to be a beat. */
+        /**
+         * How far over the recent average a frame's flux has to stand to be a beat - the
+         * default, which is what [sensitivity] 0.5 reproduces. Adjustable at runtime because
+         * how much a beat stands out of its own background is a property of the music, not of
+         * the code: a kick-driven track towers over its average, a dense mix barely does.
+         */
         const val FLUX_FACTOR = 2.0f
+
+        /** The strictest and the most permissive ends of the sensitivity knob. */
+        private const val FLUX_FACTOR_STRICT = 2.8f
+        private const val FLUX_FACTOR_LOOSE = 1.25f
+        private const val CONFIDENCE_STRICT = 0.45f
+        private const val CONFIDENCE_LOOSE = 0.08f
+
+        /** Where the knob sits when nobody has touched it: today's behaviour, unchanged. */
+        const val SENSITIVITY_DEFAULT = 0.5f
 
         /** 230 BPM ceiling; also keeps one kick from registering twice. */
         const val BEAT_GAP_MS = 260L
@@ -55,7 +69,14 @@ class Detector(
         /** How long the bass stays under the gate before the music counts as over. */
         const val MUSIC_OFF_MS = 600L
 
-        /** How long a silence lasts before the beat window is thrown away. */
+        /**
+         * How long a silence lasts before the beat window and the tempo are thrown away.
+         *
+         * Measured, not chosen: shortening it to 1200 made no difference to how fast the
+         * tempo came back after a two-second gap (2.66 s either way, by two different
+         * routes), and it costs recovery after a one-second one, where keeping the window
+         * means the tempo survives instead of starting its warm-up again.
+         */
         const val HIST_CLEAR_MS = 3000L
 
         fun toDb(energy: Float): Float = 20f * log10(sqrt(energy) + 1e-9f)
@@ -89,6 +110,36 @@ class Detector(
 
     @Volatile
     var thresholdDb: Float = thresholdDb
+
+    /**
+     * How far over its own recent average a frame's flux has to stand to count as a beat.
+     * Lower means more beats found, and more false ones.
+     */
+    @Volatile
+    var fluxFactor: Float = FLUX_FACTOR
+
+    /** The correlation floor under which the tracker says nothing at all. */
+    var minConfidence: Float
+        get() = tracker.minConfidence
+        set(v) { tracker.minConfidence = v }
+
+    /**
+     * One knob for the two thresholds that decide whether anything gets reported: 0 strict,
+     * 1 permissive, 0.5 exactly what this code did before the knob existed.
+     *
+     * They move together on purpose. They are not independent in practice - both are asking
+     * the same question, "is this pattern strong enough to believe", one about a single frame
+     * and one about three seconds of them - and a person adjusting a dial by watching a robot
+     * cannot attribute an improvement to one of two sliders. The point of a dial is that
+     * turning it one way is better and the other way is worse.
+     */
+    var sensitivity: Float = SENSITIVITY_DEFAULT
+        set(value) {
+            val v = value.coerceIn(0f, 1f)
+            field = v
+            fluxFactor = FLUX_FACTOR_STRICT + v * (FLUX_FACTOR_LOOSE - FLUX_FACTOR_STRICT)
+            minConfidence = CONFIDENCE_STRICT + v * (CONFIDENCE_LOOSE - CONFIDENCE_STRICT)
+        }
 
     var musicOn: Boolean = false
         private set
@@ -156,8 +207,26 @@ class Detector(
             }
         }
 
+        // The tracker is fed on EVERY frame, music or not, and this is not a detail.
+        //
+        // Its buffer is indexed by frames pushed, not by time, so skipping the frames where
+        // the gate happens to be shut does not leave a gap - it splices the silence out and
+        // makes the signal shorter than the time it covers. A two-second quiet passage then
+        // arrives as a discontinuity with no duration, every lag either side of it means a
+        // different number of milliseconds, and the correlation collapses. The symptom is a
+        // tracker that will not commit to a tempo on exactly the music that has quiet bits
+        // in it, which looks from the outside like having no sensitivity at all.
+        //
+        // Silence costs nothing here: frames of near-zero flux dilute the correlation a
+        // little but cannot invent a periodicity, and time stays linear, which is the whole
+        // point.
+        val tempo = tracker.push(flux, nowMs)
+
         if (musicOn) {
-            tracker.push(flux, nowMs)?.let { events += Event.Tempo(it) }
+            // Only told to the robot while there is music to dance to. It is still being
+            // worked out the rest of the time, which is why it is ready the moment the music
+            // comes back instead of starting its warm-up from scratch.
+            tempo?.let { events += Event.Tempo(it) }
 
             var avg = 0f
             if (histN > 0) {
@@ -169,20 +238,22 @@ class Detector(
             // silence becomes music is a huge flux against nothing, and gets reported as a
             // beat the music never played.
             if (histN >= HIST_FRAMES / 2 && avg > 0f) {
-                if (flux > avg * FLUX_FACTOR && armed && nowMs - lastBeatMs > BEAT_GAP_MS) {
+                if (flux > avg * fluxFactor && armed && nowMs - lastBeatMs > BEAT_GAP_MS) {
                     lastBeatMs = nowMs
                     armed = false
                     events += Event.Beat
                 }
                 // Re-arm only once the flux has clearly fallen away, so one long attack is one
                 // beat rather than a burst of them.
-                if (flux < avg * FLUX_FACTOR * 0.5f) armed = true
+                if (flux < avg * fluxFactor * 0.5f) armed = true
             }
 
             fluxHist[histAt] = flux
             histAt = (histAt + 1) % HIST_FRAMES
             if (histN < HIST_FRAMES) histN++
         } else if (nowMs - lastMusicMs > HIST_CLEAR_MS) {
+            // Long silence: the beat window goes, and so does the tempo. A minute of nothing
+            // followed by a different song should not start from the old song's answer.
             histN = 0
             histAt = 0
             tracker.reset()

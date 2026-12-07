@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -41,6 +43,12 @@ object Listening {
         /** Peak the robot reaches by itself, measured in a silent room. Null until measured. */
         val robotDb: Float? = null,
         val calibrating: Boolean = false,
+        /** True while listening to the phone's own playback instead of the microphone. */
+        val internal: Boolean = false,
+        /** 0 strict, 1 permissive. See [Detector.sensitivity]. */
+        val sensitivity: Float = Detector.SENSITIVITY_DEFAULT,
+        /** False means the tempo is whatever the slider says; the ear stops sending one. */
+        val autoTempo: Boolean = true,
     )
 
     private val _state = MutableStateFlow(S())
@@ -69,23 +77,66 @@ class DanceService : Service() {
 
         const val ACTION_LINK = "link"        // just stay alive holding the BLE connection
         const val ACTION_LISTEN = "listen"    // ...and open the microphone
+        const val ACTION_TAP = "tap"          // ...or listen to what the phone is playing
         const val ACTION_QUIET = "quiet"      // ...and close it again
         const val ACTION_CALIBRATE = "calibrate"
         const val ACTION_SHUTDOWN = "shutdown"
+
+        /** The screen-capture consent, handed over from the Activity that collected it. */
+        const val EXTRA_PROJECTION_CODE = "projectionCode"
+        const val EXTRA_PROJECTION_DATA = "projectionData"
 
         /** Mirrors Mode in the firmware: manual 0, dance 1, listen 2. */
         private const val MODE_LISTEN = 2
 
         private const val PREFS = "triangulito"
         private const val KEY_THRESHOLD = "thresholdDb"
+        /**
+         * A second threshold, for playback capture.
+         *
+         * Not tidiness: the two sources are nowhere near each other in level. The microphone
+         * hears a loudspeaker across a room, forty-odd decibels down; a tap on the output
+         * bus hears the mix itself, a few decibels under full scale. One saved number for
+         * both would mean every switch of source silently moves the line to the wrong place,
+         * and the symptom - "no para" or "no arranca nunca" - looks like a detection bug.
+         */
+        private const val KEY_THRESHOLD_INTERNAL = "thresholdInternalDb"
         private const val KEY_ROBOT = "robotDb"
+        private const val KEY_SENSITIVITY = "sensitivity"
+        private const val KEY_AUTO_TEMPO = "autoTempo"
 
         /** How far above the robot's own noise the threshold is parked. */
         private const val ROBOT_MARGIN_DB = 4f
 
-        fun loadThreshold(ctx: Context): Float =
+        private fun thresholdKey(internal: Boolean) =
+            if (internal) KEY_THRESHOLD_INTERNAL else KEY_THRESHOLD
+
+        fun loadThreshold(ctx: Context, internal: Boolean = false): Float =
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getFloat(KEY_THRESHOLD, -55f)
+                .getFloat(thresholdKey(internal), if (internal) -34f else -55f)
+
+        fun loadSensitivity(ctx: Context): Float =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getFloat(KEY_SENSITIVITY, Detector.SENSITIVITY_DEFAULT)
+
+        fun loadAutoTempo(ctx: Context): Boolean =
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_TEMPO, true)
+
+        /** Saved on the phone, like the threshold, so a setting survives closing the app. */
+        fun saveSensitivity(ctx: Context, v: Float) {
+            val c = v.coerceIn(0f, 1f)
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putFloat(KEY_SENSITIVITY, c).apply()
+            Listening.update { it.copy(sensitivity = c) }
+            ear?.sensitivity = c
+        }
+
+        fun saveAutoTempo(ctx: Context, on: Boolean) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_AUTO_TEMPO, on).apply()
+            Listening.update { it.copy(autoTempo = on) }
+        }
 
         fun loadRobotDb(ctx: Context): Float? =
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -94,8 +145,9 @@ class DanceService : Service() {
 
         /** Saved on the phone, so calibration survives closing the app. */
         fun saveThreshold(ctx: Context, v: Float) {
+            val internal = Listening.state.value.internal
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putFloat(KEY_THRESHOLD, v).apply()
+                .edit().putFloat(thresholdKey(internal), v).apply()
             Listening.update { it.copy(thresholdDb = v) }
             ear?.thresholdDb = v
         }
@@ -114,6 +166,7 @@ class DanceService : Service() {
 
     private var lastTelemetryMs = 0L
     private var lastSyncMs = 0L
+    private var projection: MediaProjection? = null
 
 
     /**
@@ -150,8 +203,10 @@ class DanceService : Service() {
         )
         Listening.update {
             it.copy(
-                thresholdDb = loadThreshold(this@DanceService),
+                thresholdDb = loadThreshold(this@DanceService, internal = false),
                 robotDb = loadRobotDb(this@DanceService),
+                sensitivity = loadSensitivity(this@DanceService),
+                autoTempo = loadAutoTempo(this@DanceService),
             )
         }
     }
@@ -159,9 +214,14 @@ class DanceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_SHUTDOWN -> { stopListening(); stopSelf(); return START_NOT_STICKY }
-            ACTION_LISTEN -> { promote(withMic = true); startListening() }
+            ACTION_LISTEN -> { stopListening(); promote(withMic = true); startListening(null) }
+            ACTION_TAP -> startTap(intent)
             ACTION_QUIET -> { stopListening(); promote(withMic = false) }
-            ACTION_CALIBRATE -> { promote(withMic = true); startListening(); calibrate() }
+            ACTION_CALIBRATE -> {
+                promote(withMic = true)
+                if (ear == null) startListening(null)
+                calibrate()
+            }
             else -> promote(withMic = Listening.state.value.on)
         }
         return START_STICKY
@@ -179,7 +239,7 @@ class DanceService : Service() {
      * refuses a microphone foreground service unless the app is visible at the moment it is
      * promoted - which it is, because a tap on the button is what gets us here.
      */
-    private fun promote(withMic: Boolean) {
+    private fun promote(withMic: Boolean, withProjection: Boolean = false) {
         var type = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
@@ -187,7 +247,50 @@ class DanceService : Service() {
         if (withMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
+        // Android 14 and up will not hand over a MediaProjection unless a foreground service
+        // of this type is ALREADY running. So this has to be promoted before the token is
+        // redeemed, not after - hence the order in startTap.
+        if (withProjection && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        }
         ServiceCompat.startForeground(this, NOTIF_ID, notification(), type)
+    }
+
+    /**
+     * Start listening to the phone's own output, using the consent the Activity collected.
+     *
+     * The token is single-use and the order matters: promote first with the media-projection
+     * type, redeem the token second, register the callback third (API 34 throws without it),
+     * open the capture last.
+     */
+    private fun startTap(intent: Intent) {
+        @Suppress("DEPRECATION")
+        val data: Intent? = intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+        val code = intent.getIntExtra(EXTRA_PROJECTION_CODE, 0)
+        if (data == null) {
+            Listening.update { it.copy(error = "no se otorgó el permiso de captura") }
+            promote(withMic = false)
+            refreshNotification()
+            return
+        }
+        stopListening()
+        promote(withMic = true, withProjection = true)
+
+        val mgr = getSystemService(MediaProjectionManager::class.java)
+        val p = runCatching { mgr.getMediaProjection(code, data) }.getOrNull()
+        if (p == null) {
+            Listening.update { it.copy(error = "el permiso de captura ya no sirve, pedilo de nuevo") }
+            refreshNotification()
+            return
+        }
+        p.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                // The user can revoke this from the system notification at any moment.
+                stopListening()
+            }
+        }, null)
+        projection = p
+        startListening(p)
     }
 
     private fun notification(): Notification {
@@ -202,8 +305,8 @@ class DanceService : Service() {
         val l = Listening.state.value
         val text = when {
             l.error != null -> l.error
-            l.on && l.music -> "escuchando música"
-            l.on -> "escuchando, sin música"
+            l.on && l.music -> if (l.internal) "música del celular" else "escuchando música"
+            l.on -> if (l.internal) "esperando audio del celular" else "escuchando, sin música"
             Robot.state.value.playing -> "bailando a ${Robot.state.value.bpm.toInt()} BPM"
             Robot.state.value.connected -> "conectado"
             else -> "sin conectar"
@@ -225,7 +328,7 @@ class DanceService : Service() {
 
     // ------------------------------------------------------------------ the ear
 
-    private fun startListening() {
+    private fun startListening(p: MediaProjection?) {
         if (ear != null) return
 
         // Park the robot before opening the microphone. Turning the ear on is not the same as
@@ -242,7 +345,11 @@ class DanceService : Service() {
                 // The phone works out the tempo and tells the robot. The robot used to derive
                 // it from the gap between the last two beats, which cannot be stable: one
                 // missed beat halved it. See TempoTracker.
-                Robot.send("bpm ${bpm.toInt()}")
+                //
+                // In manual mode the slider owns this number and the ear keeps quiet. It still
+                // measures and still reports on screen - seeing what it would have said is
+                // how you tell whether it is worth trusting - it just does not send it.
+                if (Listening.state.value.autoTempo) Robot.send("bpm ${bpm.toInt()}")
             },
             onMusic = { on ->
                 // The device that can actually hear is the one that decides. The robot is told
@@ -268,6 +375,13 @@ class DanceService : Service() {
                     )
                 }
                 val now = System.currentTimeMillis()
+                // The failure text can appear long after the source opened: playback capture
+                // of an app that forbids it opens perfectly and then delivers zeros.
+                val live = ear?.failure
+                if (live != Listening.state.value.error) {
+                    Listening.update { st -> st.copy(error = live) }
+                    refreshNotification()
+                }
                 if (now - lastSyncMs > 1000) {
                     lastSyncMs = now
                     reconcile()
@@ -282,21 +396,31 @@ class DanceService : Service() {
                     // of them a tempo. A number that can quietly stop existing has to be on
                     // the wire where it can be seen.
                     Robot.send(
-                        "mic bass=%.1f gate=%.0f music=%d beats=%d bpm=%s conf=%.2f blk=%.1f"
-                            .format(
-                                bass, gate, if (l.music) 1 else 0, l.beats,
-                                l.estimateBpm?.toInt()?.toString() ?: "-", l.confidence,
-                                ear?.blockMs ?: 0f,
-                            )
+                        ("mic bass=%.1f gate=%.0f music=%d beats=%d bpm=%s conf=%.2f " +
+                            "blk=%.1f sens=%.2f src=%s tempo=%s").format(
+                            bass, gate, if (l.music) 1 else 0, l.beats,
+                            l.estimateBpm?.toInt()?.toString() ?: "-", l.confidence,
+                            ear?.blockMs ?: 0f, l.sensitivity,
+                            if (l.internal) "int" else "mic",
+                            if (l.autoTempo) "auto" else "man",
+                        )
                     )
                 }
             },
+            projection = p,
         )
-        e.thresholdDb = loadThreshold(this)
+        e.thresholdDb = loadThreshold(this, internal = p != null)
+        e.sensitivity = loadSensitivity(this)
         ear = e
         e.start()
 
-        Listening.update { it.copy(on = true, peakDb = -120f, beats = 0, error = e.failure) }
+        Listening.update {
+            it.copy(
+                on = true, peakDb = -120f, beats = 0, error = e.failure,
+                internal = p != null,
+                thresholdDb = loadThreshold(this, internal = p != null),
+            )
+        }
         refreshNotification()
     }
 
@@ -314,6 +438,9 @@ class DanceService : Service() {
     private fun calibrate() {
         val e = ear ?: return
         if (Listening.state.value.calibrating) return
+        // Nothing to measure when the ear is a tap on the phone's own output: the robot's
+        // noise is in the room, and the room is not in that signal at all.
+        if (e.internal) return
         Thread({
             Listening.update { it.copy(calibrating = true) }
             e.muted = true                 // measure, but do not act on what is measured
@@ -345,6 +472,8 @@ class DanceService : Service() {
             ear = null
             Robot.send("stop")
         }
-        Listening.update { it.copy(on = false, music = false) }
+        projection?.let { runCatching { it.stop() } }
+        projection = null
+        Listening.update { it.copy(on = false, music = false, internal = false) }
     }
 }

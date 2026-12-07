@@ -94,6 +94,17 @@ class TempoTracker(
     }
 
     /**
+     * The correlation floor under which no tempo is reported at all.
+     *
+     * This is the number behind "tiene muy baja sensibilidad": when the music is dense, or
+     * swung, or recorded quietly, a perfectly correct estimate can score 0.3 and be thrown
+     * away for being unsure - and from the outside that is indistinguishable from not having
+     * worked out the tempo. Driven from [Detector.sensitivity]; the const is just the default.
+     */
+    @Volatile
+    var minConfidence: Float = MIN_CONFIDENCE
+
+    /**
      * How long one block of audio actually lasts. Set it from the sample count the microphone
      * returned, not from what the buffer size suggests it should be.
      */
@@ -235,7 +246,7 @@ class TempoTracker(
         // The correlation is normalised, so the peak height IS the confidence: near 1 for a
         // real pulse train, near 0.1 for noise.
         confidence = bestScore
-        if (confidence < MIN_CONFIDENCE) return null
+        if (confidence < minConfidence) return null
 
         // One lag step is several BPM at these periods, so the nearest whole block is not good
         // enough; the robot would be told a tempo it can audibly drift against.
