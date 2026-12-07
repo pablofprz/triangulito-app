@@ -60,6 +60,7 @@ private val METER_BG = Color(0xFF12151B)
 private val BAR_QUIET = Color(0xFF51607A)
 private val BAR_LOUD = Color(0xFF4ADE80)
 private val THRESHOLD_LINE = Color(0xFFF87171)
+private val GATE_LINE = Color(0xFFFCA5A5)
 private val ROBOT_LINE = Color(0xFFFBBF24)
 
 // The scale of the meter, in dBFS. It used to stop at -20, which meant loud music ran off the
@@ -208,6 +209,7 @@ private fun Panel() {
             LevelMeter(
                 levels = ear.levels,
                 thresholdDb = ear.thresholdDb,
+                gateDb = ear.gateDb,
                 robotDb = ear.robotDb,
                 onThreshold = { DanceService.saveThreshold(ctx, it) },
             )
@@ -220,8 +222,8 @@ private fun Panel() {
             // The numbers stay. A picture shows what is happening; a number is what you can
             // read back to someone else when it is not happening.
             Text(
-                "grave %.0f   pico %.0f   umbral %.0f   total %.0f   golpes %d".format(
-                    ear.bassDb, ear.peakDb, ear.thresholdDb, ear.wideDb, ear.beats
+                "grave %.0f   corte %.0f   pico %.0f   tempo %.0f   golpes %d".format(
+                    ear.bassDb, ear.gateDb, ear.peakDb, robot.bpm, ear.beats
                 ),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
@@ -359,6 +361,7 @@ private fun AngleField(
 private fun LevelMeter(
     levels: List<Float>,
     thresholdDb: Float,
+    gateDb: Float,
     robotDb: Float?,
     onThreshold: (Float) -> Unit,
 ) {
@@ -398,7 +401,11 @@ private fun LevelMeter(
             // empty-looking meter always means "no readings", never "readings of nothing".
             val barHeight = maxOf(h - y, 2f)
             drawRect(
-                color = if (db > thresholdDb) BAR_LOUD else BAR_QUIET,
+                // Coloured against the gate that actually decides, not against the threshold.
+                // Those are the same number until the music starts, and one hysteresis step
+                // apart afterwards - and that gap is what made the robot carry on with the
+                // bars apparently under the line.
+                color = if (db > gateDb) BAR_LOUD else BAR_QUIET,
                 topLeft = Offset(i * barWidth, h - barHeight),
                 size = Size(maxOf(barWidth - 1f, 1f), barHeight),
             )
@@ -411,7 +418,13 @@ private fun LevelMeter(
             drawLine(ROBOT_LINE, Offset(0f, ry), Offset(w, ry), strokeWidth = 3f)
         }
 
+        // Once the music is running, what has to drop below to stop it is the gate, not the
+        // threshold. Draw it, faintly, whenever the two are not the same line.
+        val gy = yOf(gateDb)
         val ty = yOf(thresholdDb)
+        if (kotlin.math.abs(gy - ty) > 1f) {
+            drawLine(GATE_LINE, Offset(0f, gy), Offset(w, gy), strokeWidth = 3f)
+        }
         drawLine(THRESHOLD_LINE, Offset(0f, ty), Offset(w, ty), strokeWidth = 6f)
     }
 }

@@ -31,14 +31,26 @@ class Detector(
         /** About one second of blocks at 44.1 kHz in chunks of 1024 samples. */
         const val HIST_BLOCKS = 44
 
-        /** A block whose bass stands this far over the last second counts as a beat. */
-        const val BEAT_FACTOR = 1.30f
+        /**
+         * A block whose bass stands this far over the last second counts as a beat. Lowered
+         * from 1.30: missing beats is now much cheaper than it was, because Tempo folds and
+         * medians them instead of believing the last gap it saw.
+         */
+        const val BEAT_FACTOR = 1.22f
 
         /** 230 BPM ceiling; also keeps one kick from registering twice. */
         const val BEAT_GAP_MS = 260L
 
-        /** Easier to stay than to start, so the decision does not chatter at the edge. */
-        const val HYSTERESIS_DB = 6f
+        /**
+         * Easier to stay than to start, so the decision does not chatter at the edge.
+         *
+         * This is why "está por encima de las barras e igual no para" happened: the exit gate
+         * sits this far BELOW the threshold, so the level could be under the line on screen
+         * and still over the gate that actually decides. Showing one number and deciding with
+         * another is the oldest mistake in this project. The gate is now drawn too, and this
+         * is 3 dB instead of 6 so the gap between them is small enough to read.
+         */
+        const val HYSTERESIS_DB = 3f
 
         /**
          * A door, a chair, a hand brushing the phone: one loud block is not music. Asking for
@@ -71,6 +83,14 @@ class Detector(
 
     var lastDb: Float = -120f
         private set
+
+    /**
+     * The level that actually decides, right now. Equal to the threshold while there is no
+     * music, and one hysteresis step below it once there is. The screen draws this, because
+     * the number on screen has to be the number that decides.
+     */
+    val gateDb: Float
+        get() = if (musicOn) thresholdDb - HYSTERESIS_DB else thresholdDb
 
     private val hist = FloatArray(HIST_BLOCKS)
     private var histN = 0

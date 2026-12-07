@@ -30,6 +30,8 @@ object Listening {
         val music: Boolean = false,
         val beats: Int = 0,
         val thresholdDb: Float = -55f,
+        /** The level that actually decides: the threshold, or one step below while playing. */
+        val gateDb: Float = -55f,
         val error: String? = null,
         /** Oldest first, in dBFS. Drawn as the bars behind the threshold line. */
         val levels: List<Float> = emptyList(),
@@ -109,6 +111,11 @@ class DanceService : Service() {
 
     private var lastTelemetryMs = 0L
     private var lastSyncMs = 0L
+
+    // The phone works out the tempo, not the robot. The robot used to derive it from the gap
+    // between the last two beats, which cannot be stable: one missed beat halved it. See
+    // Tempo and TempoTest.
+    private val tempo = Tempo()
 
     /**
      * Keep telling the robot what it should be doing, instead of telling it once.
@@ -231,6 +238,11 @@ class DanceService : Service() {
             onBeat = {
                 Robot.send("beat")
                 Listening.update { it.copy(beats = it.beats + 1) }
+                // A beat corrects the robot's phase; the tempo is decided here, where there
+                // is enough history to ignore a beat that was missed or counted twice.
+                tempo.onBeat(System.currentTimeMillis())?.let {
+                    Robot.send("bpm ${it.toInt()}")
+                }
             },
             onMusic = { on ->
                 // The device that can actually hear is the one that decides. The robot is told
@@ -240,12 +252,14 @@ class DanceService : Service() {
                 refreshNotification()
             },
             onLevel = { bass, wide ->
+                val gate = ear?.detector?.gateDb ?: Listening.state.value.thresholdDb
                 Listening.update {
                     val hist = it.levels + bass
                     it.copy(
                         bassDb = bass,
                         wideDb = wide,
                         peakDb = maxOf(it.peakDb, bass),
+                        gateDb = gate,
                         levels = if (hist.size > Listening.HISTORY)
                             hist.subList(hist.size - Listening.HISTORY, hist.size) else hist,
                     )
@@ -268,6 +282,7 @@ class DanceService : Service() {
             },
         )
         e.thresholdDb = loadThreshold(this)
+        tempo.reset()
         ear = e
         e.start()
 
