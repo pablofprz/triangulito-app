@@ -22,7 +22,6 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.ArrayDeque
 import java.util.UUID
 
 /**
@@ -70,18 +69,10 @@ object Robot {
     private var gatt: BluetoothGatt? = null
     private var rxChar: BluetoothGattCharacteristic? = null
 
-    // BLE allows exactly one outstanding write per connection. Everything therefore queues,
-    // and the completion callback is what drains it. Without this the stack silently drops
-    // writes under a dragged slider and the robot appears to ignore half of them.
-    private val queue = ArrayDeque<String>()
-    private var writing = false
-    private var writingSince = 0L
-
-    // If a write is issued and its completion callback never arrives - a connection hiccup is
-    // enough - `writing` stays true and NOTHING is ever sent again on this link. That failure
-    // is silent and permanent, and from the outside it looks exactly like the robot ignoring
-    // you from some random moment on. After this long, the queue moves on.
-    private const val WRITE_STALL_MS = 2000L
+    // BLE allows exactly one outstanding write per connection, so everything queues. The
+    // rules for ordering, dropping and stalls live in CommandQueue, which is covered by
+    // CommandQueueTest - all three of them were bugs here first.
+    private val queue = CommandQueue()
 
     fun init(context: Context) {
         if (app == null) app = context.applicationContext
@@ -164,7 +155,7 @@ object Robot {
     @SuppressLint("MissingPermission")
     fun disconnect() {
         stopScan()
-        synchronized(queue) { queue.clear(); writing = false }
+        queue.clear()
         runCatching { gatt?.disconnect() }
         runCatching { gatt?.close() }
         gatt = null
@@ -184,7 +175,7 @@ object Robot {
                 // notifications arrive truncated and the parse fails for no visible reason.
                 g.requestMtu(185)
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
-                synchronized(queue) { queue.clear(); writing = false }
+                queue.clear()
                 rxChar = null
                 runCatching { g.close() }
                 gatt = null
@@ -235,7 +226,7 @@ object Robot {
         override fun onCharacteristicWrite(
             g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int
         ) {
-            synchronized(queue) { writing = false }
+            queue.completed()
             drain()
         }
 
@@ -257,30 +248,7 @@ object Robot {
 
     /** Queue one line for the robot. Safe to call from any thread. */
     fun send(line: String) {
-        synchronized(queue) {
-            // Starting and stopping must not wait behind telemetry. "takes ages to stop" is
-            // what a queue of stale mic reports in front of a "stop" looks like from outside,
-            // so these jump the line and throw the stale reports away on the way past.
-            val urgent = line == "stop" || line == "play" || line == "listen"
-            if (urgent) {
-                // Clearing the telemetry backlog is what makes these prompt. Jumping to the
-                // FRONT was a mistake: two urgent commands then came out in reverse order, so
-                // a "stop" queued before a "listen" was delivered after it and the robot sat
-                // still while the music was playing. Order between commands is meaning.
-                queue.removeAll { it.startsWith("mic ") }
-                queue.addLast(line)
-            } else {
-                // Under a dragged slider the queue can grow faster than BLE drains it.
-                // Position updates and telemetry are worth nothing once stale, so the newest
-                // wins. Commands that mean something ("save") are never dropped.
-                if (queue.size >= 12) {
-                    val stale =
-                        queue.firstOrNull { it.startsWith("servo ") || it.startsWith("mic ") }
-                    if (stale != null) queue.remove(stale) else queue.pollFirst()
-                }
-                queue.addLast(line)
-            }
-        }
+        queue.offer(line)
         drain()
     }
 
@@ -300,14 +268,7 @@ object Robot {
     private fun drain() {
         val g = gatt ?: return
         val c = rxChar ?: return
-        val next: String
-        synchronized(queue) {
-            val now = System.currentTimeMillis()
-            if (writing && now - writingSince < WRITE_STALL_MS) return
-            next = queue.pollFirst() ?: return
-            writing = true
-            writingSince = now
-        }
+        val next = queue.next(System.currentTimeMillis()) ?: return
         val data = (next + "\n").toByteArray()
         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             g.writeCharacteristic(
@@ -321,8 +282,8 @@ object Robot {
             }
         }
         if (!ok) {
-            // The write never left, so no completion callback is coming to unblock the queue.
-            synchronized(queue) { writing = false }
+            // The write never left, so no completion callback is coming to unblock it.
+            queue.completed()
         }
     }
 

@@ -68,6 +68,9 @@ class DanceService : Service() {
         const val ACTION_CALIBRATE = "calibrate"
         const val ACTION_SHUTDOWN = "shutdown"
 
+        /** Mirrors Mode in the firmware: manual 0, dance 1, listen 2. */
+        private const val MODE_LISTEN = 2
+
         private const val PREFS = "triangulito"
         private const val KEY_THRESHOLD = "thresholdDb"
         private const val KEY_ROBOT = "robotDb"
@@ -105,6 +108,28 @@ class DanceService : Service() {
     }
 
     private var lastTelemetryMs = 0L
+    private var lastSyncMs = 0L
+
+    /**
+     * Keep telling the robot what it should be doing, instead of telling it once.
+     *
+     * "La música vuelve y no retoma el baile" came from here. Announcing the edges - one
+     * "listen" when the music starts, one "stop" when it ends - assumes the robot both hears
+     * the announcement and keeps obeying it afterwards. It does neither reliably: its own beat
+     * timeout can stop the dance while this side still believes there is music, and from then
+     * on the two halves disagree forever because nobody ever says it again.
+     *
+     * The side that can actually hear re-asserts what it wants, once a second. Repeats are
+     * free: "listen" is idempotent on the robot, and it refreshes the timeout as a bonus.
+     */
+    private fun reconcile() {
+        val robot = Robot.state.value
+        if (!robot.connected) return
+        val wantMusic = Listening.state.value.music
+        val listening = robot.playing && robot.mode == MODE_LISTEN
+        if (wantMusic && !listening) Robot.send("listen")
+        else if (!wantMusic && listening) Robot.send("stop")
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -226,6 +251,10 @@ class DanceService : Service() {
                     )
                 }
                 val now = System.currentTimeMillis()
+                if (now - lastSyncMs > 1000) {
+                    lastSyncMs = now
+                    reconcile()
+                }
                 if (now - lastTelemetryMs > 500) {
                     lastTelemetryMs = now
                     // Echoed over USB by the firmware. Without it the phone side is a black
