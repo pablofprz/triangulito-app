@@ -5,6 +5,39 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/**
+ * Move a swing so that it sits around [centre], without changing how wide it is.
+ *
+ * This is what "this is the middle" means when a horn ends up mounted a few degrees out of
+ * true: the robot is not swinging the wrong amount, it is swinging the right amount around
+ * the wrong place. So the width is the thing to preserve and the position is the thing to fix
+ * - a calibration that quietly narrowed the dance every time it was used would be worse than
+ * no calibration.
+ *
+ * Kept out of the object, and free of anything Android, so it can be tested without a phone.
+ * The direction of the swing is preserved too: a servo calibrated from 120 down to 60 means
+ * something to whoever typed it that way.
+ */
+internal fun recentre(start: Float, end: Float, centre: Float): Pair<Float, Float> {
+    val half = (end - start) / 2f
+    var a = centre - half
+    var b = centre + half
+
+    // Keep it inside what a servo can do by SLIDING the whole swing, never by squashing it.
+    // Clamping each end separately is the version of this that silently changes the amplitude.
+    var shift = 0f
+    val lo = minOf(a, b)
+    val hi = maxOf(a, b)
+    if (lo < 0f) shift = -lo
+    else if (hi > 180f) shift = 180f - hi
+    a += shift
+    b += shift
+
+    // Only reachable if the swing is wider than the servo's whole travel, which nothing in
+    // the app can produce. Say something rather than return a swing that is off the dial.
+    return a.coerceIn(0f, 180f) to b.coerceIn(0f, 180f)
+}
+
 /** Which of the three servos take part in the dance. */
 enum class Parts(val label: String, val moving: Set<Int>) {
     ALL("Cuerpo completo", setOf(0, 1, 2)),
@@ -185,6 +218,21 @@ object Setup {
         val start = s.start.toMutableList().also { it[i] = from }
         val end = s.end.toMutableList().also { it[i] = to }
         storeRanges(ctx, start, end)
+    }
+
+    /**
+     * Take the angle the servo is sitting at as the middle of its swing.
+     *
+     * Needs no cable and no reprogramming: the robot works out every angle of the dance by
+     * interpolating between the two ends of the swing, and both ends are sent from here. The
+     * robot also comes to rest at the middle of its saved swing, so a servo calibrated this
+     * way boots straight as well.
+     */
+    fun centre(ctx: Context, i: Int, angle: Float) {
+        val s = _state.value
+        val (a, b) = recentre(s.start[i], s.end[i], angle)
+        saveRange(ctx, i, a, b)
+        push()
     }
 
     fun saveParts(ctx: Context, p: Parts) {

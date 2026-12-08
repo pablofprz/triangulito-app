@@ -574,7 +574,14 @@ private fun Advanced(
                 )
 
                 HorizontalDivider(color = Slate)
-                Text("Los servos, uno por uno", style = MaterialTheme.typography.titleSmall)
+                Text("Poner derecho cada servo", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Si un brazo o las piernas quedaron montados corridos, movelos con el " +
+                        "slider hasta que estén derechos y guardalos como centro. El vaivén " +
+                        "sigue siendo igual de amplio, solo se corre de lugar.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Ash,
+                )
                 SERVO_NAMES.forEachIndexed { i, name ->
                     Labelled(name, "${robot.live[i].toInt()}°") {
                         Slider(
@@ -584,6 +591,11 @@ private fun Advanced(
                             enabled = robot.connected,
                         )
                     }
+                    OutlinedButton(
+                        enabled = robot.connected,
+                        onClick = { Setup.centre(ctx, i, robot.live[i]) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Este es el centro de $name") }
                 }
 
                 HorizontalDivider(color = Slate)
@@ -623,10 +635,13 @@ private fun Ranges(setup: Setup.S, connected: Boolean) {
     // Local text, seeded from what this phone knows and never overwritten behind the typing.
     // The panel used to refresh these from the robot four times a second and wipe out whatever
     // was half typed.
-    val from = remember(setup.rangesKnown) {
+    // Keyed on the values, so pressing "this is the middle" is visible in the numbers right
+    // away. Typing only reaches here when a field is committed, and reseeding a field with
+    // what was just committed to it changes nothing.
+    val from = remember(setup.start) {
         mutableStateOf(setup.start.map { it.toInt().toString() })
     }
-    val to = remember(setup.rangesKnown) {
+    val to = remember(setup.end) {
         mutableStateOf(setup.end.map { it.toInt().toString() })
     }
 

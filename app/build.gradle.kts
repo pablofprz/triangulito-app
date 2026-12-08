@@ -12,8 +12,8 @@ android {
         targetSdk = 36
         // Bumped with every published release. Left at 1 for the first dozen builds, which
         // meant the phone could not tell two of them apart and neither could Pablo.
-        versionCode = 28
-        versionName = "2.8"
+        versionCode = 29
+        versionName = "2.9"
     }
 
     buildTypes {
