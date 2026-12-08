@@ -13,8 +13,8 @@ android {
         targetSdk = 36
         // Bumped with every published release. Left at 1 for the first dozen builds, which
         // meant the phone could not tell two of them apart and neither could Pablo.
-        versionCode = 24
-        versionName = "2.4"
+        versionCode = 26
+        versionName = "2.6"
     }
 
     // Two builds of the same app, same id and same signature, so either installs over the

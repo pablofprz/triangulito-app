@@ -3,18 +3,30 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!--
-      The "lite" build is the whole app MINUS the notification listener.
+      The "lite" build: the same app with the permission surface rolled back to what was last
+      known to install on Pablo's phone.
 
-      Why it exists: Play Protect blocks sideloaded apps that declare a
-      NotificationListenerService far more aggressively than it blocks anything else, and
-      that service is the only thing the "Base de BPM" tempo mode needs. So this build drops
-      it and keeps everything else. It is also the measurement: if this one installs and the
-      full one does not, the listener is the reason and we know it in one try instead of
-      arguing with a dialog.
+      The reasoning, because it is not obvious. v2.2 added media projection and installed
+      fine. v2.3 installed fine. v2.4 added two things - a NotificationListenerService and
+      INTERNET - and stopped installing, with a hard block and no "install anyway". Put the
+      four together and look at what a heuristic classifier sees: an app that records the
+      microphone, captures the audio output, reads notifications and talks to the network.
+      That is the permission profile of stalkerware, and it is reasonable for a scanner to
+      refuse it.
 
-      Same applicationId and same signature as the full build on purpose, so either one
-      installs straight over the other with no uninstall and no data lost.
+      So this build drops both of v2.4's additions. INTERNET goes too, not as a sacrifice but
+      because without the listener there is nothing to look up: the tempo database needs to
+      know which track is playing, and only the listener can say. Keeping a network permission
+      that no code path can use would be making the app look worse for nothing.
+
+      What is kept: everything else, including every fix - the octave handling, the echo
+      canceller being switched off, the recorder, the whole UI. Same applicationId and the
+      same signature as the full build, so either installs over the other with no uninstall
+      and nothing lost.
     -->
+
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+
     <application>
         <service android:name=".NowPlayingService" tools:node="remove" />
     </application>
