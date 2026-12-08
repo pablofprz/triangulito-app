@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      The "lite" build is the whole app MINUS the notification listener.
+
+      Why it exists: Play Protect blocks sideloaded apps that declare a
+      NotificationListenerService far more aggressively than it blocks anything else, and
+      that service is the only thing the "Base de BPM" tempo mode needs. So this build drops
+      it and keeps everything else. It is also the measurement: if this one installs and the
+      full one does not, the listener is the reason and we know it in one try instead of
+      arguing with a dialog.
+
+      Same applicationId and same signature as the full build on purpose, so either one
+      installs straight over the other with no uninstall and no data lost.
+    -->
+    <application>
+        <service android:name=".NowPlayingService" tools:node="remove" />
+    </application>
+
+</manifest>

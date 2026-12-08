@@ -30,9 +30,26 @@ object NowPlaying {
         val label: String get() = if (artist.isBlank()) title else "$artist — $title"
     }
 
+    /**
+     * Whether this build ships the listener at all.
+     *
+     * The "lite" build removes it, because Play Protect blocks sideloaded apps that declare
+     * one. Asked at runtime by looking for the component rather than from a build flag:
+     * either way there is one source of truth, and this one cannot drift from the manifest
+     * that actually shipped. Without it the screen would offer a permission that does not
+     * exist and send you to a settings page where the app is not listed - a dead end that
+     * looks exactly like a bug.
+     */
+    fun available(ctx: Context): Boolean = runCatching {
+        ctx.packageManager.getServiceInfo(
+            ComponentName(ctx, NowPlayingService::class.java), 0
+        )
+        true
+    }.getOrDefault(false)
+
     /** Whether the user has granted notification access. Nothing works without it. */
     fun enabled(ctx: Context): Boolean =
-        runCatching {
+        available(ctx) && runCatching {
             NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
         }.getOrDefault(false)
 

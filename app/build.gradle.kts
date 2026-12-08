@@ -11,8 +11,18 @@ android {
         applicationId = "com.pablofp.triangulito"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // Bumped with every published release. Left at 1 for the first dozen builds, which
+        // meant the phone could not tell two of them apart and neither could Pablo.
+        versionCode = 24
+        versionName = "2.4"
+    }
+
+    // Two builds of the same app, same id and same signature, so either installs over the
+    // other. See app/src/lite/AndroidManifest.xml for why.
+    flavorDimensions += "notificaciones"
+    productFlavors {
+        create("full") { dimension = "notificaciones" }
+        create("lite") { dimension = "notificaciones" }
     }
 
     buildTypes {

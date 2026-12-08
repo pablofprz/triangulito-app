@@ -160,7 +160,20 @@ private fun Panel() {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Spacer(Modifier.height(24.dp))
-        Text("Triangulito", style = MaterialTheme.typography.headlineMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Triangulito", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.width(8.dp))
+            // Read from the package, not from a constant: a version number kept in two
+            // places is a version number that lies in one of them.
+            Text(
+                remember {
+                    runCatching {
+                        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+                    }.getOrNull() ?: "?"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
 
         // ---------------------------------------------------------------- link
         Section("Conexión") {
@@ -268,7 +281,16 @@ private fun Panel() {
                         style = MaterialTheme.typography.bodySmall
                     )
 
-                    if (!ear.notifAccess) {
+                    val listener = remember { NowPlaying.available(ctx) }
+                    if (!listener) {
+                        Text(
+                            "Esta versión no trae el lector de notificaciones, así que este " +
+                                "modo no funciona acá. Es la variante «lite», la que Play " +
+                                "Protect no bloquea. Para usar Base de BPM hace falta la " +
+                                "versión completa.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else if (!ear.notifAccess) {
                         Text(
                             "Para ver qué suena hace falta darle acceso a notificaciones. " +
                                 "Es el único permiso que Android no deja pedir con un " +
@@ -283,7 +305,7 @@ private fun Panel() {
                     }
 
                     Button(
-                        enabled = robot.connected && ear.notifAccess,
+                        enabled = robot.connected && ear.notifAccess && listener,
                         onClick = { DanceService.send(ctx, DanceService.ACTION_FOLLOW) }
                     ) { Text("Seguir lo que suena") }
 
