@@ -690,6 +690,16 @@ private fun Ranges(setup: Setup.S, connected: Boolean) {
         onClick = { Setup.saveToRobot() },
         modifier = Modifier.fillMaxWidth(),
     ) { Text("Guardar los recorridos en el robot") }
+    Text(
+        "Si los números de acá dejaron de coincidir con el robot y no sabés cuáles eran, " +
+            "volvé a los de fábrica y calibralo de nuevo desde ahí.",
+        style = MaterialTheme.typography.bodySmall,
+        color = Ash,
+    )
+    TextButton(
+        enabled = connected,
+        onClick = { Setup.factoryRanges(ctx) },
+    ) { Text("Volver a los recorridos de fábrica", color = Red) }
 }
 
 @Composable

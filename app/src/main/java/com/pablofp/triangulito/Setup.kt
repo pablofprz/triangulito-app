@@ -206,9 +206,11 @@ object Setup {
      */
     fun learnRanges(ctx: Context, start: List<Float>, end: List<Float>) {
         val s = _state.value
-        if (s.rangesKnown || s.parts != Parts.ALL) return
+        if (s.rangesKnown) return
         if (start.size < 3 || end.size < 3) return
-        if ((0..2).any { start[it] == end[it] }) return   // already parked by someone else
+        // A swing with both ends on the same angle is a limb somebody parked, not a
+        // calibration. Learning it would record "does not move" as this robot's real swing.
+        if ((0..2).any { start[it] == end[it] }) return
         storeRanges(ctx, start, end)
     }
 
@@ -235,6 +237,22 @@ object Setup {
         push()
     }
 
+    /**
+     * Put the firmware's own swings back, in the phone and in the robot's flash.
+     *
+     * The way out when the numbers in here stop matching the machine. Everything about a
+     * robot's calibration lives in two places that can disagree - this phone and the robot's
+     * flash - and when they do, the robot's limbs sit somewhere nobody chose. Typing six
+     * numbers back in by hand is a recovery that needs somebody to know what the six numbers
+     * were.
+     */
+    fun factoryRanges(ctx: Context) {
+        prefs(ctx).edit().putString(KEY_PARTS, Parts.ALL.name).apply()
+        _state.value = _state.value.copy(parts = Parts.ALL)
+        storeRanges(ctx, DEFAULT_START, DEFAULT_END)
+        saveToRobot()
+    }
+
     fun saveParts(ctx: Context, p: Parts) {
         prefs(ctx).edit().putString(KEY_PARTS, p.name).apply()
         _state.value = _state.value.copy(parts = p)
@@ -251,9 +269,11 @@ object Setup {
     fun push() {
         if (!Robot.state.value.connected) return
         val s = _state.value
-        // Nothing to say yet, and saying it anyway would overwrite a robot that was calibrated
-        // by somebody else with this phone's idea of a default.
-        if (!s.rangesKnown && s.parts == Parts.ALL) return
+        // Nothing to say yet. This used to let a part selection through while the real swings
+        // were still unknown, which sent the firmware's factory defaults to a robot that had
+        // been calibrated to something else - and the robot has no way to say that is not what
+        // it had. If we do not know this robot's swings, we have no business writing any.
+        if (!s.rangesKnown) return
         for (i in 0..2) {
             if (i in s.parts.moving) {
                 Robot.send("range $i ${s.start[i]} ${s.end[i]}")

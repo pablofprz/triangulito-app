@@ -292,7 +292,7 @@ class DanceService : Service() {
             .setSmallIcon(R.drawable.ic_notif_triangle)
             .setColor(0xFFFFC400.toInt())
             .setContentIntent(open)
-            .addAction(0, "Cortar", quit)
+            .addAction(android.R.drawable.ic_media_pause, "Cortar", quit)
             .setOngoing(true)
             .setSilent(true)
             .build()
