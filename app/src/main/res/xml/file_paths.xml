@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <!-- Where recordSample() writes its .wav, so the share sheet can hand it out. -->
-    <external-files-path name="grabaciones" path="." />
-</paths>

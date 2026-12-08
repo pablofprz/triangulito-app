@@ -1,7 +1,6 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
-  alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -13,16 +12,8 @@ android {
         targetSdk = 36
         // Bumped with every published release. Left at 1 for the first dozen builds, which
         // meant the phone could not tell two of them apart and neither could Pablo.
-        versionCode = 26
-        versionName = "2.6"
-    }
-
-    // Two builds of the same app, same id and same signature, so either installs over the
-    // other. See app/src/lite/AndroidManifest.xml for why.
-    flavorDimensions += "notificaciones"
-    productFlavors {
-        create("full") { dimension = "notificaciones" }
-        create("lite") { dimension = "notificaciones" }
+        versionCode = 27
+        versionName = "2.7"
     }
 
     buildTypes {
@@ -57,9 +48,6 @@ dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)
-
-  // Reading the BPM lookup's answers. Hand-rolling JSON for two fields is where bugs live.
-  implementation(libs.kotlinx.serialization.json)
 
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)

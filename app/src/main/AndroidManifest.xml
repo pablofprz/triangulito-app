@@ -17,21 +17,16 @@
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
-    <!-- Only for the tempo lookup by track name. Nothing else goes out. -->
-    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- The whole point of the app: a service allowed to keep the microphone and the link
          alive with the screen off and another app in front. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <!-- Listening to what the phone itself is playing. The consent dialog is the screen-cast
-         one: Android has no narrower permission for an audio-only tap. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
-    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="true" />
 
     <application
         android:allowBackup="true"
@@ -51,33 +46,10 @@
             </intent-filter>
         </activity>
 
-        <!-- Lets the share sheet read a recording without making it world-readable. -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
-
-        <!-- Registered only so the media session can be read; no notification is handled.
-             The user grants it by hand in Android's settings. -->
-        <service
-            android:name=".NowPlayingService"
-            android:exported="true"
-            android:label="Triangulito"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
         <service
             android:name=".DanceService"
             android:exported="false"
-            android:foregroundServiceType="microphone|connectedDevice|mediaProjection" />
+            android:foregroundServiceType="microphone|connectedDevice" />
 
     </application>
 

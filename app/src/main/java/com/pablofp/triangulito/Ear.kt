@@ -1,60 +1,39 @@
 package com.pablofp.triangulito
 
 import android.annotation.SuppressLint
-import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
-import android.media.projection.MediaProjection
-import android.os.Build
 import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * Where the audio comes from, and nothing else.
+ * The microphone, and nothing else.
  *
  * All the deciding lives in [Detector], which has no Android in it and is covered by
- * DetectorTest. What is left here is opening the right audio source and handing blocks over -
- * the part that genuinely needs a phone, kept as small as possible so that almost nothing has
- * to be debugged by standing next to a robot with a speaker.
+ * DetectorTest. What is left here is opening the microphone and handing blocks over - the
+ * part that genuinely needs a phone, kept as small as possible so that almost nothing has to
+ * be debugged by standing next to a robot with a speaker.
  *
- * Two sources, same chain downstream:
- *
- * - **The microphone.** Automatic gain control and noise suppression are avoided on purpose:
- *   both flatten exactly the peaks a beat is made of.
- * - **Whatever the phone is playing**, via playback capture. This is a different kind of
- *   signal, not just a cleaner one: no room, no distance, no servos, and no ego noise at all,
- *   because the robot never gets into it. Android 10 and up, and the app being listened to
- *   has to permit capture - see [openPlaybackCapture].
+ * Automatic gain control, noise suppression and echo cancellation are all switched off on
+ * purpose: the first two flatten exactly the peaks a beat is made of, and the third removes
+ * the phone's own loudspeaker from its own microphone - which is right for a phone call and
+ * wrong here, where that loudspeaker may be the music.
  */
 class Ear(
     private val onBeat: () -> Unit,
     private val onTempo: (Float) -> Unit,
     private val onMusic: (Boolean) -> Unit,
     private val onLevel: (bassDb: Float, wideDb: Float) -> Unit,
-    /** Non-null to listen to the phone's own playback instead of the microphone. */
-    private val projection: MediaProjection? = null,
 ) {
 
     companion object {
         private const val SAMPLE_RATE = 44100
         private const val BLOCK = 1024          // about 23 ms
 
-        /**
-         * How long a run of mathematically perfect zeros has to last before it is reported as
-         * a blocked app rather than as silence.
-         *
-         * A microphone cannot produce this: even a soundproof room gives dither and thermal
-         * noise in the bottom bit. Playback capture of an app that forbids being captured
-         * gives exactly zero, forever, with no error anywhere - the AudioRecord opens, reads
-         * succeed, and every sample is 0. Without this check that is indistinguishable from a
-         * quiet room, which is the exact shape of bug this project has lost whole sessions to.
-         */
-        private const val DEAD_SILENCE_MS = 5000
     }
 
     val detector = Detector()
@@ -67,9 +46,6 @@ class Ear(
     var sensitivity: Float
         get() = detector.sensitivity
         set(v) { detector.sensitivity = v }
-
-    /** True when this ear is listening to the phone's playback rather than to the room. */
-    val internal: Boolean get() = projection != null
 
     @Volatile
     var peakDb: Float = -120f
@@ -110,37 +86,6 @@ class Ear(
     @Volatile
     var sampleRate: Int = 0
         private set
-
-    /** Seconds still to be captured, 0 when not recording. For the screen. */
-    @Volatile
-    var recordingLeft: Int = 0
-        private set
-
-    // Written by whoever calls record(), read by the ear thread: volatile, and recordAt is
-    // set before the buffer is published so the ear sees a consistent pair.
-    @Volatile
-    private var recordBuf: ShortArray? = null
-    private var recordAt = 0
-
-    @Volatile
-    private var onRecorded: ((ShortArray, Int, Int) -> Unit)? = null
-
-    /**
-     * Capture the next [seconds] of raw audio and hand it over.
-     *
-     * Deliberately the untouched samples, not the frames the detector sees: if the problem
-     * turns out to be in the front end - the window, the hop, which band the flux is summed
-     * over - a recording of the detector's input could not show it. From the audio, every
-     * other signal in the chain can be regenerated exactly.
-     */
-    fun record(seconds: Int, onDone: (ShortArray, Int, Int) -> Unit) {
-        if (recordBuf != null) return
-        val rate = if (sampleRate > 0) sampleRate else 44100
-        onRecorded = onDone
-        recordAt = 0
-        recordingLeft = seconds
-        recordBuf = ShortArray(rate * seconds)
-    }
 
     /** Last error, in Spanish, for the screen. Null when the source opened fine. */
     @Volatile
@@ -251,48 +196,6 @@ class Ear(
         runCatching { agc?.release() }; agc = null
     }
 
-    /**
-     * Open a tap on the phone's own audio output.
-     *
-     * The limit worth knowing before blaming the code: an app chooses whether it may be
-     * captured. Anything targeting Android 10 or later is capturable by default, but a player
-     * can set its policy to forbid it, and several of the big music apps do; anything
-     * DRM-protected always forbids it. A forbidden app is not an error - the capture simply
-     * delivers silence, which is why [DEAD_SILENCE_MS] exists.
-     *
-     * Only media and game audio is matched. Notifications and the call stream are left out:
-     * a WhatsApp ping is not a beat.
-     */
-    @SuppressLint("MissingPermission")
-    private fun openPlaybackCapture(p: MediaProjection, minBuf: Int): AudioRecord? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            failure = "capturar el audio del celular necesita Android 10 o más nuevo"
-            return null
-        }
-        val rec = runCatching {
-            val config = AudioPlaybackCaptureConfiguration.Builder(p)
-                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                .build()
-            AudioRecord.Builder()
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(maxOf(minBuf, BLOCK * 4))
-                .setAudioPlaybackCaptureConfig(config)
-                .build()
-        }.getOrNull()
-        if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) return rec
-        rec?.release()
-        failure = "el celular no dejó capturar su audio"
-        return null
-    }
-
     private fun loop() {
         val minBuf = minBuffer()
         if (minBuf <= 0) {
@@ -300,13 +203,7 @@ class Ear(
             running = false
             return
         }
-        // No falling back from one source to the other. If playback capture was asked for
-        // and did not open, saying so beats quietly listening to the room instead and
-        // leaving someone to wonder why the robot hears the people talking.
-        if (projection != null) sourceName = "celular"
-        val rec = (if (projection != null) openPlaybackCapture(projection, minBuf)
-                   else openMicrophone(minBuf))
-            ?: run { running = false; return }
+        val rec = openMicrophone(minBuf) ?: run { running = false; return }
 
         val rate = rec.sampleRate.let { if (it > 0) it else SAMPLE_RATE }
         sampleRate = rate
@@ -318,55 +215,15 @@ class Ear(
         val buf = ShortArray(BLOCK)
         var lastReportMs = 0L
         var lastWideDb = -120f
-        var deadSamples = 0
-        val deadLimit = DEAD_SILENCE_MS * rate / 1000
 
         while (running) {
             val n = rec.read(buf, 0, BLOCK)
             if (n <= 0) continue
 
-            // Hand the raw samples to the recorder, if one is running.
-            recordBuf?.let { dest ->
-                val room = minOf(n, dest.size - recordAt)
-                if (room > 0) {
-                    System.arraycopy(buf, 0, dest, recordAt, room)
-                    recordAt += room
-                }
-                recordingLeft = ((dest.size - recordAt) / rate.toFloat()).toInt() + 1
-                if (recordAt >= dest.size) {
-                    recordBuf = null
-                    recordingLeft = 0
-                    val done = onRecorded
-                    onRecorded = null
-                    // On the ear thread, which is fine: writing a few megabytes takes much
-                    // less than the buffer AudioRecord is holding behind us.
-                    runCatching { done?.invoke(dest, recordAt, rate) }
-                }
-            }
-
             // The whole-spectrum level, only for the number on screen.
             var sum = 0f
-            var nonZero = false
-            for (i in 0 until n) {
-                val v = buf[i] / 32768f
-                sum += v * v
-                if (buf[i].toInt() != 0) nonZero = true
-            }
+            for (i in 0 until n) { val v = buf[i] / 32768f; sum += v * v }
             lastWideDb = 20f * log10(sqrt(sum / n) + 1e-9f)
-
-            // Only meaningful for playback capture; a microphone never stays at exact zero.
-            if (internal) {
-                if (nonZero) {
-                    deadSamples = 0
-                    if (failure != null) failure = null
-                } else {
-                    deadSamples += n
-                    if (deadSamples > deadLimit) {
-                        failure = "no llega audio: o no hay nada sonando, o la app que suena " +
-                            "no permite que se la capture"
-                    }
-                }
-            }
 
             // Frames come out every hop samples, at a rate this code controls - not whenever
             // read() happens to return. Assuming otherwise is what made every tempo wrong.

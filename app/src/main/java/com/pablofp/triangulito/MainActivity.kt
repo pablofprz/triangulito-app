@@ -1,11 +1,8 @@
 package com.pablofp.triangulito
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.media.projection.MediaProjectionManager
-import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -53,7 +50,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pablofp.triangulito.theme.TriangulitoTheme
 
@@ -132,29 +128,6 @@ private fun Panel() {
         ask.launch(neededPermissions(listening))
     }
 
-    // Listening to the phone's own output needs the screen-cast consent. Android offers no
-    // audio-only version of that dialog, so it says "grabar o transmitir" and that is simply
-    // what has to be accepted; nothing here looks at the screen.
-    val tap = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            ctx.startForegroundService(
-                Intent(ctx, DanceService::class.java)
-                    .setAction(DanceService.ACTION_TAP)
-                    .putExtra(DanceService.EXTRA_PROJECTION_CODE, res.resultCode)
-                    .putExtra(DanceService.EXTRA_PROJECTION_DATA, res.data)
-            )
-        }
-    }
-
-    fun askForTap() {
-        withPermissions(listening = true) {
-            val mgr = ctx.getSystemService(MediaProjectionManager::class.java)
-            tap.launch(mgr.createScreenCaptureIntent())
-        }
-    }
-
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -205,18 +178,11 @@ private fun Panel() {
 
         // ---------------------------------------------------------------- dance
         Section("Baile") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val dancing = robot.playing && robot.mode == 1
-                Button(
-                    enabled = robot.connected,
-                    onClick = { Robot.setPlaying(!dancing) }
-                ) { Text(if (dancing) "Parar" else "Bailar") }
-
-                Button(
-                    enabled = ear.on,
-                    onClick = { DanceService.send(ctx, DanceService.ACTION_QUIET) }
-                ) { Text("Cortar oído") }
-            }
+            val dancing = robot.playing && robot.mode == 1
+            Button(
+                enabled = robot.connected,
+                onClick = { Robot.setPlaying(!dancing) }
+            ) { Text(if (dancing) "Parar" else "Bailar") }
         }
 
         // ---------------------------------------------------------------- tempo
@@ -225,112 +191,40 @@ private fun Panel() {
                 "¿De dónde sale la velocidad del baile?",
                 style = MaterialTheme.typography.bodyMedium
             )
-            // Three sources, not "automatic with a fallback". They fail in ways that have
-            // nothing to do with each other, so which one is answering has to be a choice
-            // you made and can see, never something the app decided quietly.
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PickButton("Micrófono", selected = ear.tempoMode == TempoMode.MIC) {
-                        DanceService.saveTempoMode(ctx, TempoMode.MIC)
-                    }
-                    PickButton("Base de BPM", selected = ear.tempoMode == TempoMode.DATABASE) {
-                        DanceService.saveTempoMode(ctx, TempoMode.DATABASE)
-                    }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PickButton("Automático", selected = ear.tempoMode == TempoMode.MIC) {
+                    DanceService.saveTempoMode(ctx, TempoMode.MIC)
                 }
                 PickButton("Manual", selected = ear.tempoMode == TempoMode.MANUAL) {
                     DanceService.saveTempoMode(ctx, TempoMode.MANUAL)
                 }
             }
 
-            when (ear.tempoMode) {
-                TempoMode.MIC -> {
-                    Text(
-                        "Automático, oyendo: el celular escucha la música, le mide el tempo " +
-                            "y se lo manda al robot. Anda con cualquier cosa que suene, " +
-                            "pero puede errarle.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Labelled("Sensib.", "${(ear.sensitivity * 100).toInt()}%") {
-                        Slider(
-                            value = ear.sensitivity.coerceIn(0f, 1f),
-                            onValueChange = { DanceService.saveSensitivity(ctx, it) },
-                            valueRange = 0f..1f,
-                        )
-                    }
-                    Text(
-                        "Cuánta evidencia pide antes de arriesgar un tempo. A la derecha " +
-                            "caza antes y se equivoca más seguido; a la izquierda solo " +
-                            "habla cuando está seguro. 50% es como venía andando.",
-                        style = MaterialTheme.typography.bodySmall
+            if (ear.tempoMode == TempoMode.MIC) {
+                Text(
+                    "El celular escucha la música, le mide el tempo y se lo manda al robot.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                // Only here: in manual mode this dial changes nothing you would notice, and
+                // a control that does nothing is worse than no control.
+                Labelled("Sensib.", "${(ear.sensitivity * 100).toInt()}%") {
+                    Slider(
+                        value = ear.sensitivity.coerceIn(0f, 1f),
+                        onValueChange = { DanceService.saveSensitivity(ctx, it) },
+                        valueRange = 0f..1f,
                     )
                 }
-
-                TempoMode.DATABASE -> {
-                    Text(
-                        "Automático, por nombre: lee qué tema está sonando (Spotify, " +
-                            "YouTube Music, cualquiera) y busca su tempo en una base " +
-                            "pública. No usa el micrófono, así que no le molesta el ruido " +
-                            "ni el parlante. Sirve para Spotify, que no deja capturar su " +
-                            "audio.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        "Ojo: la base no tiene todos los temas. Probado sobre diez temas " +
-                            "tuyos, cuatro tenían el dato. Cuando no está, te lo dice acá " +
-                            "abajo en vez de quedarse callado.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-
-                    val listener = remember { NowPlaying.available(ctx) }
-                    if (!listener) {
-                        Text(
-                            "Esta versión no trae el lector de notificaciones, así que este " +
-                                "modo no funciona acá. Es la variante «lite», la que Play " +
-                                "Protect no bloquea. Para usar Base de BPM hace falta la " +
-                                "versión completa.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    } else if (!ear.notifAccess) {
-                        Text(
-                            "Para ver qué suena hace falta darle acceso a notificaciones. " +
-                                "Es el único permiso que Android no deja pedir con un " +
-                                "cartel: se activa a mano y lo podés sacar cuando quieras.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Button(onClick = {
-                            ctx.startActivity(
-                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                            )
-                        }) { Text("Abrir el permiso de notificaciones") }
-                    }
-
-                    Button(
-                        enabled = robot.connected && ear.notifAccess && listener,
-                        onClick = { DanceService.send(ctx, DanceService.ACTION_FOLLOW) }
-                    ) { Text("Seguir lo que suena") }
-
-                    Text(
-                        buildString {
-                            appendLine(ear.track ?: "nada todavía")
-                            ear.trackBpm?.let { appendLine("%.0f BPM".format(it)) }
-                            ear.trackNote?.let { appendLine(it) }
-                        }.trim(),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                    )
-                }
-
-                TempoMode.MANUAL -> {
-                    Text(
-                        "Lo fijás vos con el slider y nada lo pisa.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-
-            // The slider belongs to manual, and is also the way out when neither automatic
-            // mode has an answer - so it stays reachable there too, just not as the default.
-            if (ear.tempoMode == TempoMode.MANUAL) {
+                Text(
+                    "Cuánta evidencia pide antes de arriesgar un tempo. A la derecha caza " +
+                        "antes y se equivoca más seguido; a la izquierda solo habla cuando " +
+                        "está seguro. 50% es como venía andando.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                Text(
+                    "Lo fijás vos con el slider y nada lo pisa.",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Labelled("Tempo", "${robot.bpm.toInt()} BPM") {
                     Slider(
                         value = robot.bpm.coerceIn(50f, 200f),
@@ -344,44 +238,30 @@ private fun Panel() {
 
         // ---------------------------------------------------------------- the ear
         Section("Oído") {
-            // Two sources, picked here. Switching restarts the ear, and each one keeps its
-            // own threshold, because a loudspeaker heard across a room and the output bus
-            // itself are tens of decibels apart.
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val mic = ear.on && !ear.internal
-                val tapOn = ear.on && ear.internal
-                PickButton("Micrófono", selected = mic) {
-                    withPermissions(listening = true) {
-                        DanceService.send(ctx, DanceService.ACTION_LISTEN)
+            Button(
+                enabled = robot.connected,
+                onClick = {
+                    if (ear.on) {
+                        DanceService.send(ctx, DanceService.ACTION_QUIET)
+                    } else {
+                        withPermissions(listening = true) {
+                            DanceService.send(ctx, DanceService.ACTION_LISTEN)
+                        }
                     }
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    PickButton("Lo que suena acá", selected = tapOn) { askForTap() }
-                }
-            }
+            ) { Text(if (ear.on) "Cortar oído" else "Escuchar") }
+
             if (ear.error != null) {
                 Text(ear.error!!, style = MaterialTheme.typography.bodyMedium)
             }
             Text(
                 when {
                     !ear.on -> "oído apagado"
-                    ear.internal && ear.music -> "audio del celular: suena"
-                    ear.internal -> "audio del celular: nada todavía"
                     ear.music -> "música: sí"
                     else -> "escuchando, sin música"
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
-            if (ear.internal) {
-                Text(
-                    "Escuchando directo lo que reproduce el celular: sin sala, sin " +
-                        "distancia y sin el ruido de los servos. Ojo: cada app decide si " +
-                        "deja capturarla, y varias de música dicen que no. Si las barras " +
-                        "quedan planas con música sonando, es eso y no un problema del " +
-                        "robot.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
             LevelMeter(
                 levels = ear.levels,
                 thresholdDb = ear.thresholdDb,
@@ -410,52 +290,6 @@ private fun Panel() {
                 fontSize = 13.sp,
             )
 
-            // The recording. Not a feature for using the robot - a way of getting the real
-            // signal off the phone, so the next round of tuning is measured instead of
-            // guessed against music I made up.
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = ear.on && ear.recordingLeft == 0,
-                    onClick = { DanceService.send(ctx, DanceService.ACTION_RECORD) }
-                ) {
-                    Text(
-                        if (ear.recordingLeft > 0) "Grabando… ${ear.recordingLeft} s"
-                        else "Grabar 25 s"
-                    )
-                }
-                if (ear.recordedPath != null) {
-                    Button(onClick = {
-                        val f = java.io.File(ear.recordedPath!!)
-                        val uri = FileProvider.getUriForFile(
-                            ctx, ctx.packageName + ".files", f
-                        )
-                        ctx.startActivity(
-                            Intent.createChooser(
-                                Intent(Intent.ACTION_SEND)
-                                    .setType("audio/wav")
-                                    .putExtra(Intent.EXTRA_STREAM, uri)
-                                    .putExtra(Intent.EXTRA_SUBJECT, f.name)
-                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                                "Mandar la grabación"
-                            )
-                        )
-                    }) { Text("Compartir") }
-                }
-            }
-            Text(
-                if (ear.recordedPath != null)
-                    "Grabado. Mandala a Drive o por mail y se analiza en la compu con el " +
-                        "mismo código que corre acá."
-                else
-                    "Graba 25 segundos de lo que está oyendo, tal cual entra. Sirve para " +
-                        "encontrar por qué falla el tempo con una canción concreta, en vez " +
-                        "de a ciegas.",
-                style = MaterialTheme.typography.bodySmall
-            )
-
-            // Only for the microphone. The robot cannot get into a tap on the phone's own
-            // output bus, so there is nothing to measure and nothing to protect against.
-            if (!ear.internal) {
             Button(
                 enabled = robot.connected && !ear.calibrating,
                 onClick = {
@@ -481,7 +315,6 @@ private fun Panel() {
                         "teléfono y deja el umbral justo por encima.",
                 style = MaterialTheme.typography.bodySmall
             )
-            }
         }
 
         // ---------------------------------------------------------------- servos
