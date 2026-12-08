@@ -17,6 +17,12 @@
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Only to read the robot's pairing code, once. Declared not required so a phone with
+         no camera still installs the app and can pair the other way. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
 
     <!-- The whole point of the app: a service allowed to keep the microphone and the link
          alive with the screen off and another app in front. -->

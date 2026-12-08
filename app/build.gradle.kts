@@ -12,8 +12,8 @@ android {
         targetSdk = 36
         // Bumped with every published release. Left at 1 for the first dozen builds, which
         // meant the phone could not tell two of them apart and neither could Pablo.
-        versionCode = 27
-        versionName = "2.7"
+        versionCode = 28
+        versionName = "2.8"
     }
 
     buildTypes {
@@ -77,6 +77,12 @@ dependencies {
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.espresso.core)
+
+  // Reading the robot's pairing code. ZXing rather than ML Kit on purpose: it decodes on
+  // the device with no Play Services and no network, so the app still needs no INTERNET
+  // permission - which matters here, because a microphone plus a camera plus network access
+  // is the permission profile that gets installs blocked.
+  implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
   // Navigation
   implementation(libs.androidx.navigation3.ui)

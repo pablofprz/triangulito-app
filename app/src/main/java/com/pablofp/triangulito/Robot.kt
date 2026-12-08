@@ -58,6 +58,14 @@ object Robot {
         val live: List<Float> = listOf(90f, 90f, 90f),
         val start: List<Float> = listOf(60f, 60f, 58f),
         val end: List<Float> = listOf(120f, 120f, 122f),
+        /**
+         * True once a state line has actually been parsed.
+         *
+         * Without it the fields above are indistinguishable from a real reading that happens
+         * to match the firmware's defaults, and "has the robot told us anything yet" is a
+         * question the screen genuinely needs answered.
+         */
+        val seenState: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State())
@@ -100,8 +108,16 @@ object Robot {
         }
     }
 
+    /**
+     * Reach the robot.
+     *
+     * With an address - which is what the robot's code carries - it is reached directly and no
+     * scan happens at all: faster, and it cannot pick up the wrong robot when there is more
+     * than one in the room. Without one it falls back to looking for anything advertising the
+     * service, which is how this worked when only one robot existed.
+     */
     @SuppressLint("MissingPermission")
-    fun connect() {
+    fun connect(mac: String? = null) {
         val ad = adapter()
         if (ad == null) {
             _state.value = _state.value.copy(link = "este teléfono no tiene Bluetooth")
@@ -112,6 +128,19 @@ object Robot {
             return
         }
         if (_state.value.connected || _state.value.scanning) return
+
+        if (mac != null) {
+            val dev = runCatching { ad.getRemoteDevice(mac) }.getOrNull()
+            if (dev != null) {
+                _state.value = _state.value.copy(link = "conectando…")
+                connectTo(dev)
+                return
+            }
+            // A stored address that the adapter will not accept is a bad address, not a
+            // missing robot: say so instead of silently searching and finding something else.
+            _state.value = _state.value.copy(link = "el código guardado no sirve")
+            return
+        }
 
         val scanner = ad.bluetoothLeScanner
         if (scanner == null) {
@@ -160,7 +189,9 @@ object Robot {
         runCatching { gatt?.close() }
         gatt = null
         rxChar = null
-        _state.value = _state.value.copy(connected = false, link = "sin conectar", playing = false)
+        _state.value = _state.value.copy(
+            connected = false, link = "sin conectar", playing = false, seenState = false
+        )
     }
 
     // ------------------------------------------------------------------ gatt
@@ -295,6 +326,7 @@ object Robot {
             if (p.size < 14 || p[0] != "state") continue
             fun f(i: Int) = p[i].toFloatOrNull() ?: 0f
             _state.value = _state.value.copy(
+                seenState = true,
                 mode = p[1].toIntOrNull() ?: 0,
                 playing = p[2] == "1",
                 bpm = f(3),

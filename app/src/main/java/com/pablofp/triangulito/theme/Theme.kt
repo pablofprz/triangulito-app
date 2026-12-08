@@ -1,50 +1,51 @@
 package com.pablofp.triangulito.theme
 
-import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
 
-private val DarkColorScheme = darkColorScheme(primary = Purple80, secondary = PurpleGrey80, tertiary = Pink80)
+/**
+ * One scheme, always. No light variant and no dynamic colour.
+ *
+ * Dynamic colour takes its palette from the user's wallpaper, which is a good default for an
+ * app that wants to blend into the phone and a bad one for this: the app is going to be
+ * handed to people along with the robot, so what they see has to be the robot's own colours
+ * and the same on every phone. It was also why the thing looked lilac on this phone and
+ * nobody had chosen lilac.
+ */
+private val Scheme = darkColorScheme(
+    // Yellow is reserved for the action the screen is about. If two buttons are yellow, one
+    // of them is lying.
+    primary = Yellow,
+    onPrimary = Black,
+    primaryContainer = YellowDeep,
+    onPrimaryContainer = Black,
 
-private val LightColorScheme =
-  lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40,
+    secondary = White,
+    onSecondary = Black,
+    secondaryContainer = Slate,
+    onSecondaryContainer = White,
 
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
-  )
+    tertiary = Yellow,
+    onTertiary = Black,
+
+    // Red is only ever "stop" or "this went wrong", never decoration.
+    error = Red,
+    onError = White,
+    errorContainer = RedDeep,
+    onErrorContainer = White,
+
+    background = Black,
+    onBackground = White,
+    surface = Coal,
+    onSurface = White,
+    surfaceVariant = Slate,
+    onSurfaceVariant = Ash,
+    outline = Edge,
+    outlineVariant = Edge,
+)
 
 @Composable
-fun TriangulitoTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
-  // Dynamic color is available on Android 12+
-  dynamicColor: Boolean = true,
-  content: @Composable () -> Unit,
-) {
-  val colorScheme =
-    when {
-      dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-        val context = LocalContext.current
-        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-      }
-      darkTheme -> DarkColorScheme
-      else -> LightColorScheme
-    }
-
-  MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+fun TriangulitoTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = Scheme, typography = Typography, content = content)
 }
