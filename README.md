@@ -187,4 +187,20 @@ $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 
 El APK sale en `app/build/outputs/apk/debug/app-debug.apk`. Para ver qué pasa adentro, `adb logcat`.
 
-El firmware del robot (`dance_ble`, Arduino para ESP32-S3) vive aparte y no está en este repo.
+### El firmware
+
+El programa que corre en la placa está en `firmware/`, en Arduino para ESP32-S3. El que se usa
+es **`dance_ble`**; el resto son sketches de diagnóstico y la versión vieja por WiFi, que quedó
+como respaldo.
+
+```powershell
+arduino-cli compile -u -p COM4 --fqbn "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,CDCOnBoot=cdc,USBMode=hwcdc" firmware/dance_ble
+```
+
+`PSRAM=opi` es obligatorio (la variante R8 usa PSRAM octal) y el puerto cambia según cuál de
+los dos conectores USB-C se use: por el nativo va `CDCOnBoot=cdc`, por el puente CH343 va
+`default`, y con el valor equivocado el monitor serie queda mudo y parece que la placa no
+arranca.
+
+**Antes de grabar, leer el banner del puerto.** Hay otra placa ESP32-S3 en el escritorio y
+`arduino-cli board list` muestra las dos igual. Triangulito imprime `Triangulito BLE`.
